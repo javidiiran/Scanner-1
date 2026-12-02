@@ -11,7 +11,7 @@ Independent engines:
    - Closed candles only.
    - BUY/SELL on confirmed Impulse MACD crossover.
    - Report: BTC + XAUT + 10 directional daily movers.
-   - 12 candlestick/MACD charts.
+   - 12 Impulse MACD charts.
 
 2. BTC Technical Ratings:
    - Trigger: 5m + 15m + 30m + 1h.
@@ -20,7 +20,7 @@ Independent engines:
    - Further reports require a complete reversal.
    - Report includes six timeframes for BTC, XAUT and
      the ten directional daily movers.
-   - Also attaches BTC 30m MACD chart with 50 candles.
+   - Also attaches BTC 30m Impulse MACD chart with 50 candles.
 
 Runtime:
    - First cycle starts immediately.
@@ -38,6 +38,7 @@ import os
 import signal
 import sys
 import time
+import tempfile
 
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -72,11 +73,6 @@ from services.market_data import (
 from services.telegram import (
     send_signal_report,
     send_engine_error,
-)
-
-from reports.charts import (
-    create_macd_report_charts,
-    create_macd_chart,
 )
 
 from reports.ratings_report import build_ratings_report
@@ -358,6 +354,457 @@ def _get_24h_change_map() -> Dict[str, float]:
 
 
 # ============================================================
+# Impulse MACD chart calculation and rendering
+# ============================================================
+
+def _sma_with_none(
+    values: List[Optional[float]],
+    length: int,
+) -> List[Optional[float]]:
+    """
+    Simple moving average.
+
+    A value is produced only when the complete window
+    contains valid values.
+    """
+
+    output = [None] * len(values)
+
+    for i in range(length - 1, len(values)):
+        window = values[i - length + 1:i + 1]
+
+        if any(value is None for value in window):
+            continue
+
+        output[i] = sum(window) / length
+
+    return output
+
+
+def _smma(
+    values: List[float],
+    length: int,
+) -> List[Optional[float]]:
+    """
+    LazyBear-style SMMA.
+
+    Initial value is SMA(length), followed by:
+    SMMA = (previous SMMA * (length - 1) + source) / length
+    """
+
+    output = [None] * len(values)
+
+    if len(values) < length:
+        return output
+
+    initial = sum(values[:length]) / length
+    output[length - 1] = initial
+
+    for i in range(length, len(values)):
+        previous = output[i - 1]
+
+        output[i] = (
+            previous * (length - 1) + values[i]
+        ) / length
+
+    return output
+
+
+def _ema_with_none(
+    values: List[Optional[float]],
+    length: int,
+) -> List[Optional[float]]:
+    """
+    EMA that starts at the first valid source value.
+
+    Used for the ZLEMA calculation in Impulse MACD.
+    """
+
+    output = [None] * len(values)
+
+    alpha = 2.0 / (length + 1.0)
+
+    previous = None
+
+    for i, value in enumerate(values):
+        if value is None:
+            continue
+
+        if previous is None:
+            previous = value
+        else:
+            previous = (
+                alpha * value
+                + (1.0 - alpha) * previous
+            )
+
+        output[i] = previous
+
+    return output
+
+
+def _calculate_impulse_macd(
+    candles: List[dict],
+    length_ma: int = 34,
+    length_signal: int = 9,
+) -> Tuple[List[Optional[float]], List[Optional[float]]]:
+    """
+    Calculate LazyBear Impulse MACD.
+
+    src = (high + low + close) / 3
+    hi  = SMMA(high, lengthMA)
+    lo  = SMMA(low, lengthMA)
+    mi  = ZLEMA(src, lengthMA)
+
+    md = mi > hi ? mi - hi :
+         mi < lo ? mi - lo : 0
+
+    signal = SMA(md, lengthSignal)
+
+    Only MD and Signal are returned for charting.
+    """
+
+    if len(candles) < length_ma + length_signal:
+        raise ValueError(
+            "Not enough candles for Impulse MACD chart: "
+            f"received {len(candles)}, "
+            f"need at least {length_ma + length_signal}"
+        )
+
+    highs = []
+    lows = []
+    sources = []
+
+    for candle in candles:
+        high = _safe_float(candle.get("high"))
+        low = _safe_float(candle.get("low"))
+        close = _safe_float(candle.get("close"))
+
+        if high is None or low is None or close is None:
+            raise ValueError(
+                "Invalid OHLC value in Impulse MACD chart data"
+            )
+
+        highs.append(high)
+        lows.append(low)
+
+        sources.append(
+            (high + low + close) / 3.0
+        )
+
+    hi = _smma(
+        highs,
+        length_ma,
+    )
+
+    lo = _smma(
+        lows,
+        length_ma,
+    )
+
+    lag = (length_ma - 1) // 2
+
+    zlema_source = [None] * len(sources)
+
+    for i in range(lag, len(sources)):
+        zlema_source[i] = (
+            sources[i]
+            + (sources[i] - sources[i - lag])
+        )
+
+    mi = _ema_with_none(
+        zlema_source,
+        length_ma,
+    )
+
+    md = [None] * len(candles)
+
+    for i in range(len(candles)):
+        if (
+            mi[i] is None
+            or hi[i] is None
+            or lo[i] is None
+        ):
+            continue
+
+        if mi[i] > hi[i]:
+            md[i] = mi[i] - hi[i]
+
+        elif mi[i] < lo[i]:
+            md[i] = mi[i] - lo[i]
+
+        else:
+            md[i] = 0.0
+
+    signal_line = _sma_with_none(
+        md,
+        length_signal,
+    )
+
+    return md, signal_line
+
+
+def _create_impulse_macd_chart(
+    symbol: str,
+    candles: List[dict],
+    direction: str,
+    limit: int = 100,
+) -> str:
+    """
+    Create an Impulse MACD chart.
+
+    Chart contains only:
+      - Impulse MACD (MD)
+      - Impulse MACD Signal
+
+    Confirmed line crossings are marked:
+      - BUY: MD crosses above Signal
+      - SELL: MD crosses below Signal
+
+    No histogram is plotted.
+    """
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+
+    import matplotlib.pyplot as plt
+
+    chart_candles = candles[-limit:]
+
+    if len(chart_candles) < 34 + 9:
+        raise ValueError(
+            f"{symbol}: insufficient closed candles "
+            "for Impulse MACD chart"
+        )
+
+    md, signal_line = _calculate_impulse_macd(
+        chart_candles,
+        length_ma=34,
+        length_signal=9,
+    )
+
+    x_values = list(range(len(chart_candles)))
+
+    valid_md_x = []
+    valid_md = []
+
+    valid_signal_x = []
+    valid_signal = []
+
+    for i in range(len(chart_candles)):
+        if md[i] is not None:
+            valid_md_x.append(i)
+            valid_md.append(md[i])
+
+        if signal_line[i] is not None:
+            valid_signal_x.append(i)
+            valid_signal.append(signal_line[i])
+
+    if not valid_md or not valid_signal:
+        raise ValueError(
+            f"{symbol}: Impulse MACD values unavailable"
+        )
+
+    fig, ax = plt.subplots(
+        figsize=(12, 5),
+        dpi=130,
+    )
+
+    try:
+        ax.plot(
+            valid_md_x,
+            valid_md,
+            label="Impulse MACD (MD)",
+            linewidth=1.8,
+        )
+
+        ax.plot(
+            valid_signal_x,
+            valid_signal,
+            label="Impulse MACD Signal",
+            linewidth=1.6,
+        )
+
+        # Mark confirmed crossings on the plotted data.
+        for i in range(1, len(chart_candles)):
+            if (
+                md[i - 1] is None
+                or md[i] is None
+                or signal_line[i - 1] is None
+                or signal_line[i] is None
+            ):
+                continue
+
+            previous_difference = (
+                md[i - 1] - signal_line[i - 1]
+            )
+
+            current_difference = (
+                md[i] - signal_line[i]
+            )
+
+            if (
+                previous_difference <= 0
+                and current_difference > 0
+            ):
+                ax.scatter(
+                    i,
+                    md[i],
+                    marker="^",
+                    s=85,
+                    color="green",
+                    zorder=5,
+                )
+
+                ax.annotate(
+                    "BUY",
+                    (i, md[i]),
+                    xytext=(0, 10),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=8,
+                    color="green",
+                    fontweight="bold",
+                )
+
+            elif (
+                previous_difference >= 0
+                and current_difference < 0
+            ):
+                ax.scatter(
+                    i,
+                    md[i],
+                    marker="v",
+                    s=85,
+                    color="red",
+                    zorder=5,
+                )
+
+                ax.annotate(
+                    "SELL",
+                    (i, md[i]),
+                    xytext=(0, -15),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=8,
+                    color="red",
+                    fontweight="bold",
+                )
+
+        ax.axhline(
+            0,
+            linewidth=0.8,
+            alpha=0.6,
+        )
+
+        ax.set_title(
+            f"{symbol} | Impulse MACD | 30m | "
+            f"Direction: {direction}"
+        )
+
+        ax.set_xlabel(
+            "Closed candle index"
+        )
+
+        ax.set_ylabel(
+            "Impulse MACD value"
+        )
+
+        ax.grid(
+            True,
+            alpha=0.25,
+        )
+
+        ax.legend(
+            loc="best",
+        )
+
+        fig.tight_layout()
+
+        file_descriptor, chart_path = tempfile.mkstemp(
+            prefix="scanner1_impulse_macd_",
+            suffix=".png",
+        )
+
+        os.close(file_descriptor)
+
+        fig.savefig(
+            chart_path,
+            format="png",
+            bbox_inches="tight",
+        )
+
+        return chart_path
+
+    except Exception:
+        raise
+
+    finally:
+        plt.close(fig)
+
+
+def _create_impulse_macd_report_charts(
+    symbols: List[str],
+    candles_by_symbol: Dict[str, List[dict]],
+    direction: str,
+) -> List[dict]:
+    """
+    Create one Impulse MACD chart for every report symbol.
+
+    Expected symbols:
+      BTC + XAUT + 10 directional daily movers.
+    """
+
+    image_items = []
+
+    try:
+        for symbol in symbols:
+            candles = candles_by_symbol.get(symbol)
+
+            if not candles:
+                raise RuntimeError(
+                    f"No chart candles available for {symbol}"
+                )
+
+            chart_path = _create_impulse_macd_chart(
+                symbol=symbol,
+                candles=candles,
+                direction=direction,
+                limit=100,
+            )
+
+            image_items.append({
+                "symbol": symbol,
+                "path": chart_path,
+                "caption": (
+                    f"{'🟢' if direction == 'BUY' else '🔴'} "
+                    f"{direction} | {symbol} | "
+                    "Impulse MACD 30m"
+                ),
+            })
+
+        return image_items
+
+    except Exception:
+        # Remove already-created temporary charts if
+        # a later symbol fails.
+        for item in image_items:
+            path = item.get("path")
+
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning(
+                        "Could not remove temporary chart: %s",
+                        path,
+                    )
+
+        raise
+
+
+# ============================================================
 # Ranking helpers
 # ============================================================
 
@@ -488,7 +935,7 @@ def run_macd_engine(state: dict) -> None:
 
     for symbol in symbols:
         logger.info(
-            "MACD chart data: %s",
+            "Impulse MACD chart data: %s",
             symbol,
         )
 
@@ -502,7 +949,7 @@ def run_macd_engine(state: dict) -> None:
     image_items = []
 
     try:
-        image_items = create_macd_report_charts(
+        image_items = _create_impulse_macd_report_charts(
             symbols=symbols,
             candles_by_symbol=candles_by_symbol,
             direction=direction,
@@ -723,7 +1170,8 @@ def run_ratings_engine(state: dict) -> None:
 
     On every valid initial alignment or complete reversal,
     send the normal ratings report together with one BTC
-    30m MACD chart containing the latest 50 closed candles.
+    30m Impulse MACD chart containing the latest 50
+    closed candles.
 
     This attachment does not change the independent
     Impulse MACD crossover engine or its reporting conditions.
@@ -821,23 +1269,24 @@ def run_ratings_engine(state: dict) -> None:
     )
 
     # --------------------------------------------------------
-    # BTC 30m MACD chart attachment
+    # BTC 30m Impulse MACD chart attachment
     # --------------------------------------------------------
 
     image_items = []
 
     try:
-        # Fetch closed BTC 30m candles.
+        # Fetch BTC 30m candles.
+        # The market-data function supplies closed candles.
         btc_macd_candles = get_macd_candles(
             BTC_SYMBOL
         )
 
-        # Create chart with the existing chart generator.
-        # The chart generator displays the latest 50 candles.
-        btc_macd_chart_path = create_macd_chart(
+        # Create Impulse MACD chart with latest 50 candles.
+        btc_macd_chart_path = _create_impulse_macd_chart(
             symbol=BTC_SYMBOL,
             candles=btc_macd_candles,
             direction=direction,
+            limit=50,
         )
 
         image_items.append({
@@ -845,12 +1294,12 @@ def run_ratings_engine(state: dict) -> None:
             "path": btc_macd_chart_path,
             "caption": (
                 f"{'🟢' if direction == 'BUY' else '🔴'} "
-                f"{direction} | BTC | MACD 30m | "
-                "50 closed candles"
+                f"{direction} | BTC | "
+                "Impulse MACD 30m | 50 closed candles"
             ),
         })
 
-        # Send report text first, followed by the BTC MACD image.
+        # Send report text first, followed by the BTC chart.
         send_signal_report(
             direction=direction,
             message=message,
@@ -865,8 +1314,8 @@ def run_ratings_engine(state: dict) -> None:
         save_state(state)
 
         logger.info(
-            "Technical Ratings report with BTC MACD chart "
-            "successfully delivered"
+            "Technical Ratings report with BTC "
+            "Impulse MACD chart successfully delivered"
         )
 
     finally:
@@ -879,7 +1328,8 @@ def run_ratings_engine(state: dict) -> None:
                     os.remove(path)
                 except OSError:
                     logger.warning(
-                        "Could not remove temporary BTC MACD chart: %s",
+                        "Could not remove temporary BTC "
+                        "Impulse MACD chart: %s",
                         path,
                     )
 
