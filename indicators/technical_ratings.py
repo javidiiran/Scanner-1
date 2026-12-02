@@ -1,0 +1,837 @@
+
+"""
+Scanner 1 - TradingView-style Technical Ratings
+
+26 components:
+    15 Moving Average votes
+    11 Oscillator votes
+
+Input:
+    Closed OHLCV candles only.
+
+Output:
+    MA rating
+    Oscillator rating
+    Overall rating
+    Recommendation category
+
+The indicator conditions and thresholds follow TradingView's
+published Technical Ratings documentation.
+"""
+
+from typing import Dict, Sequence
+
+import numpy as np
+
+
+# ============================================================
+# Constants
+# ============================================================
+
+STRONG_SELL = -0.5
+SELL = -0.1
+BUY = 0.1
+STRONG_BUY = 0.5
+
+
+# ============================================================
+# Input validation
+# ============================================================
+
+def _validate_candles(candles):
+    if not candles:
+        raise ValueError("Candles are empty")
+
+    required = ("open", "high", "low", "close", "volume")
+
+    data = {}
+
+    for key in required:
+        try:
+            values = np.asarray(
+                [float(c[key]) for c in candles],
+                dtype=float,
+            )
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"Invalid candle field: {key}")
+
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"Non-finite values in {key}")
+
+        data[key] = values
+
+    if len(data["close"]) < 220:
+        raise ValueError(
+            "At least 220 closed candles are required"
+        )
+
+    if np.any(data["high"] < data["low"]):
+        raise ValueError("Invalid candle high/low values")
+
+    if np.any(data["volume"] < 0):
+        raise ValueError("Negative volume detected")
+
+    return data
+
+
+# ============================================================
+# Basic calculations
+# ============================================================
+
+def sma(values, period):
+    values = np.asarray(values, dtype=float)
+
+    result = np.full(len(values), np.nan)
+
+    if len(values) < period:
+        return result
+
+    for i in range(period - 1, len(values)):
+        result[i] = np.mean(
+            values[i - period + 1:i + 1]
+        )
+
+    return result
+
+
+def ema(values, period):
+    values = np.asarray(values, dtype=float)
+
+    result = np.full(len(values), np.nan)
+
+    if len(values) < period:
+        return result
+
+    alpha = 2.0 / (period + 1.0)
+
+    result[period - 1] = np.mean(values[:period])
+
+    for i in range(period, len(values)):
+        result[i] = (
+            alpha * values[i]
+            + (1.0 - alpha) * result[i - 1]
+        )
+
+    return result
+
+
+def wilder_rma(values, period):
+    values = np.asarray(values, dtype=float)
+
+    result = np.full(len(values), np.nan)
+
+    if len(values) < period:
+        return result
+
+    result[period - 1] = np.mean(values[:period])
+
+    for i in range(period, len(values)):
+        result[i] = (
+            result[i - 1] * (period - 1)
+            + values[i]
+        ) / period
+
+    return result
+
+
+def highest(values, period):
+    values = np.asarray(values, dtype=float)
+
+    result = np.full(len(values), np.nan)
+
+    for i in range(period - 1, len(values)):
+        result[i] = np.max(
+            values[i - period + 1:i + 1]
+        )
+
+    return result
+
+
+def lowest(values, period):
+    values = np.asarray(values, dtype=float)
+
+    result = np.full(len(values), np.nan)
+
+    for i in range(period - 1, len(values)):
+        result[i] = np.min(
+            values[i - period + 1:i + 1]
+        )
+
+    return result
+
+
+def rolling_mean(values, period):
+    return sma(values, period)
+
+
+def safe_divide(a, b):
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+
+    result = np.full(len(a), np.nan)
+
+    valid = np.isfinite(a) & np.isfinite(b) & (b != 0)
+
+    result[valid] = a[valid] / b[valid]
+
+    return result
+
+
+# ============================================================
+# Momentum and oscillators
+# ============================================================
+
+def calculate_rsi(close, period=14):
+    close = np.asarray(close, dtype=float)
+
+    delta = np.diff(close, prepend=close[0])
+
+    gains = np.maximum(delta, 0)
+    losses = np.maximum(-delta, 0)
+
+    avg_gain = wilder_rma(gains, period)
+    avg_loss = wilder_rma(losses, period)
+
+    rs = safe_divide(avg_gain, avg_loss)
+
+    result = 100.0 - (100.0 / (1.0 + rs))
+
+    result[(avg_loss == 0) & (avg_gain > 0)] = 100.0
+    result[(avg_loss == 0) & (avg_gain == 0)] = 50.0
+
+    return result
+
+
+def calculate_stochastic(high, low, close, period=14):
+    lowest_low = lowest(low, period)
+    highest_high = highest(high, period)
+
+    raw_k = 100.0 * safe_divide(
+        close - lowest_low,
+        highest_high - lowest_low,
+    )
+
+    raw_k = np.where(
+        np.isfinite(raw_k),
+        raw_k,
+        50.0,
+    )
+
+    k = sma(raw_k, 3)
+    d = sma(k, 3)
+
+    return k, d
+
+
+def calculate_cci(high, low, close, period=20):
+    typical = (high + low + close) / 3.0
+
+    mean = sma(typical, period)
+
+    deviation = np.full(len(close), np.nan)
+
+    for i in range(period - 1, len(close)):
+        window = typical[i - period + 1:i + 1]
+
+        deviation[i] = np.mean(
+            np.abs(window - np.mean(window))
+        )
+
+    return safe_divide(
+        typical - mean,
+        0.015 * deviation,
+    )
+
+
+def calculate_dmi(high, low, close, period=14):
+    up_move = np.diff(high, prepend=high[0])
+    down_move = -np.diff(low, prepend=low[0])
+
+    plus_dm = np.where(
+        (up_move > down_move) & (up_move > 0),
+        up_move,
+        0.0,
+    )
+
+    minus_dm = np.where(
+        (down_move > up_move) & (down_move > 0),
+        down_move,
+        0.0,
+    )
+
+    previous_close = np.roll(close, 1)
+    previous_close[0] = close[0]
+
+    tr = np.maximum(
+        high - low,
+        np.maximum(
+            np.abs(high - previous_close),
+            np.abs(low - previous_close),
+        ),
+    )
+
+    atr = wilder_rma(tr, period)
+
+    plus_di = 100.0 * safe_divide(
+        wilder_rma(plus_dm, period),
+        atr,
+    )
+
+    minus_di = 100.0 * safe_divide(
+        wilder_rma(minus_dm, period),
+        atr,
+    )
+
+    dx = 100.0 * safe_divide(
+        np.abs(plus_di - minus_di),
+        plus_di + minus_di,
+    )
+
+    adx = wilder_rma(
+        np.nan_to_num(dx, nan=0.0),
+        period,
+    )
+
+    return plus_di, minus_di, adx
+
+
+def calculate_macd(close):
+    fast = ema(close, 12)
+    slow = ema(close, 26)
+
+    macd_line = fast - slow
+    signal_line = ema(macd_line[25:], 9)
+
+    full_signal = np.full(len(close), np.nan)
+    full_signal[25:] = signal_line
+
+    return macd_line, full_signal
+
+
+def calculate_awesome_oscillator(high, low):
+    median = (high + low) / 2.0
+
+    return sma(median, 5) - sma(median, 34)
+
+
+def calculate_stoch_rsi(close):
+    rsi = calculate_rsi(close, 14)
+
+    rsi_low = lowest(rsi, 14)
+    rsi_high = highest(rsi, 14)
+
+    raw = 100.0 * safe_divide(
+        rsi - rsi_low,
+        rsi_high - rsi_low,
+    )
+
+    raw = np.where(
+        np.isfinite(raw),
+        raw,
+        50.0,
+    )
+
+    k = sma(raw, 3)
+    d = sma(k, 3)
+
+    return k, d
+
+
+def calculate_williams_r(high, low, close, period=14):
+    highest_high = highest(high, period)
+    lowest_low = lowest(low, period)
+
+    return -100.0 * safe_divide(
+        highest_high - close,
+        highest_high - lowest_low,
+    )
+
+
+def calculate_ultimate_oscillator(
+    high,
+    low,
+    close,
+):
+    previous_close = np.roll(close, 1)
+    previous_close[0] = close[0]
+
+    true_low = np.minimum(low, previous_close)
+
+    buying_pressure = close - true_low
+
+    true_range = (
+        np.maximum(high, previous_close)
+        - true_low
+    )
+
+    def average(period):
+        bp = np.full(len(close), np.nan)
+        tr = np.full(len(close), np.nan)
+
+        for i in range(period - 1, len(close)):
+            bp[i] = np.sum(
+                buying_pressure[i - period + 1:i + 1]
+            )
+            tr[i] = np.sum(
+                true_range[i - period + 1:i + 1]
+            )
+
+        return safe_divide(bp, tr)
+
+    avg7 = average(7)
+    avg14 = average(14)
+    avg28 = average(28)
+
+    return 100.0 * (
+        4.0 * avg7
+        + 2.0 * avg14
+        + avg28
+    ) / 7.0
+
+
+# ============================================================
+# Rating helpers
+# ============================================================
+
+def _value(value):
+    if not np.isfinite(value):
+        return 0.0
+    return float(value)
+
+
+def _direction(value, reference):
+    if not np.isfinite(value) or not np.isfinite(reference):
+        return 0
+
+    if value > reference:
+        return 1
+
+    if value < reference:
+        return -1
+
+    return 0
+
+
+def _last_two(values):
+    if len(values) < 2:
+        raise ValueError("Not enough indicator values")
+
+    return _value(values[-1]), _value(values[-2])
+
+
+def classify_rating(score):
+    score = float(score)
+
+    if score < STRONG_SELL:
+        return "STRONG_SELL"
+
+    if score < SELL:
+        return "SELL"
+
+    if score <= BUY:
+        return "NEUTRAL"
+
+    if score <= STRONG_BUY:
+        return "BUY"
+
+    return "STRONG_BUY"
+
+
+# ============================================================
+# Moving Average ratings: 15 votes
+# ============================================================
+
+def calculate_ma_votes(data):
+    close = data["close"]
+    high = data["high"]
+    low = data["low"]
+    volume = data["volume"]
+
+    votes = {}
+
+    # Six SMA votes
+    for period in (10, 20, 30, 50, 100, 200):
+        ma = sma(close, period)
+
+        votes[f"SMA_{period}"] = _direction(
+            close[-1],
+            ma[-1],
+        )
+
+    # Six EMA votes
+    for period in (10, 20, 30, 50, 100, 200):
+        ma = ema(close, period)
+
+        votes[f"EMA_{period}"] = _direction(
+            close[-1],
+            ma[-1],
+        )
+
+    # Hull Moving Average (9)
+    half = sma(close, 4)
+    full = sma(close, 9)
+
+    raw_hma = 2.0 * half - full
+
+    hma = np.full(len(close), np.nan)
+
+    valid = np.isfinite(raw_hma)
+
+    if np.sum(valid) >= 3:
+        hma[valid] = sma(raw_hma[valid], 3)
+
+    votes["HMA_9"] = _direction(
+        close[-1],
+        hma[-1],
+    )
+
+    # Volume Weighted Moving Average (20)
+    weighted_price = sma(close * volume, 20)
+    average_volume = sma(volume, 20)
+
+    vwma = safe_divide(
+        weighted_price,
+        average_volume,
+    )
+
+    votes["VWMA_20"] = _direction(
+        close[-1],
+        vwma[-1],
+    )
+
+    # Ichimoku Cloud (9, 26, 52)
+    conversion = (
+        highest(high, 9)
+        + lowest(low, 9)
+    ) / 2.0
+
+    base = (
+        highest(high, 26)
+        + lowest(low, 26)
+    ) / 2.0
+
+    span_a = (conversion + base) / 2.0
+
+    span_b = (
+        highest(high, 52)
+        + lowest(low, 52)
+    ) / 2.0
+
+    ichimoku_buy = (
+        span_a[-1] > span_b[-1]
+        and base[-1] > span_a[-1]
+        and conversion[-1] > base[-1]
+        and close[-1] > conversion[-1]
+    )
+
+    ichimoku_sell = (
+        span_a[-1] < span_b[-1]
+        and base[-1] < span_a[-1]
+        and conversion[-1] < base[-1]
+        and close[-1] < conversion[-1]
+    )
+
+    votes["ICHIMOKU"] = (
+        1 if ichimoku_buy
+        else -1 if ichimoku_sell
+        else 0
+    )
+
+    if len(votes) != 15:
+        raise RuntimeError("MA vote count must equal 15")
+
+    return votes
+
+
+# ============================================================
+# Oscillator ratings: 11 votes
+# ============================================================
+
+def calculate_oscillator_votes(data):
+    close = data["close"]
+    high = data["high"]
+    low = data["low"]
+
+    votes = {}
+
+    # 1. RSI (14)
+    rsi = calculate_rsi(close, 14)
+
+    rsi_now, rsi_prev = _last_two(rsi)
+
+    votes["RSI_14"] = (
+        1 if rsi_now < 30 and rsi_now > rsi_prev
+        else -1 if rsi_now > 70 and rsi_now < rsi_prev
+        else 0
+    )
+
+    # 2. Stochastic (14, 3, 3)
+    stoch_k, stoch_d = calculate_stochastic(
+        high,
+        low,
+        close,
+    )
+
+    votes["STOCHASTIC"] = (
+        1 if (
+            stoch_k[-1] < 20
+            and stoch_d[-1] < 20
+            and stoch_k[-1] > stoch_d[-1]
+        )
+        else -1 if (
+            stoch_k[-1] > 80
+            and stoch_d[-1] > 80
+            and stoch_k[-1] < stoch_d[-1]
+        )
+        else 0
+    )
+
+    # 3. CCI (20)
+    cci = calculate_cci(high, low, close, 20)
+
+    cci_now, cci_prev = _last_two(cci)
+
+    votes["CCI_20"] = (
+        1 if cci_now < -100 and cci_now > cci_prev
+        else -1 if cci_now > 100 and cci_now < cci_prev
+        else 0
+    )
+
+    # 4. ADX / DMI (14, 14)
+    plus_di, minus_di, adx = calculate_dmi(
+        high,
+        low,
+        close,
+        14,
+    )
+
+    adx_now, adx_prev = _last_two(adx)
+
+    votes["ADX_14"] = (
+        1 if (
+            plus_di[-1] > minus_di[-1]
+            and adx_now > 20
+            and adx_now > adx_prev
+        )
+        else -1 if (
+            plus_di[-1] < minus_di[-1]
+            and adx_now > 20
+            and adx_now < adx_prev
+        )
+        else 0
+    )
+
+    # 5. Awesome Oscillator
+    ao = calculate_awesome_oscillator(high, low)
+
+    ao_now = _value(ao[-1])
+    ao_prev = _value(ao[-2])
+    ao_prev2 = _value(ao[-3])
+
+    votes["AO"] = (
+        1 if (
+            (ao_prev <= 0 and ao_now > 0)
+            or (
+                ao_now > 0
+                and ao_prev > 0
+                and ao_now > ao_prev
+                and ao_prev < ao_prev2
+            )
+        )
+        else -1 if (
+            (ao_prev >= 0 and ao_now < 0)
+            or (
+                ao_now < 0
+                and ao_prev < 0
+                and ao_now < ao_prev
+                and ao_prev > ao_prev2
+            )
+        )
+        else 0
+    )
+
+    # 6. Momentum (10)
+    momentum = close - np.roll(close, 10)
+
+    momentum[-10:] = (
+        close[-10:] - close[:-10]
+    )
+
+    votes["MOMENTUM_10"] = _direction(
+        momentum[-1],
+        momentum[-2],
+    )
+
+    # 7. MACD (12, 26, 9)
+    macd_line, signal_line = calculate_macd(close)
+
+    votes["MACD"] = _direction(
+        macd_line[-1],
+        signal_line[-1],
+    )
+
+    # 8. Stochastic RSI (3, 3, 14, 14)
+    stoch_rsi_k, stoch_rsi_d = calculate_stoch_rsi(
+        close
+    )
+
+    # Trend direction is determined by the 200-period SMA.
+    trend = sma(close, 200)[-1]
+
+    downtrend = close[-1] < trend
+    uptrend = close[-1] > trend
+
+    votes["STOCH_RSI"] = (
+        1 if (
+            downtrend
+            and stoch_rsi_k[-1] < 20
+            and stoch_rsi_d[-1] < 20
+            and stoch_rsi_k[-1] > stoch_rsi_d[-1]
+        )
+        else -1 if (
+            uptrend
+            and stoch_rsi_k[-1] > 80
+            and stoch_rsi_d[-1] > 80
+            and stoch_rsi_k[-1] < stoch_rsi_d[-1]
+        )
+        else 0
+    )
+
+    # 9. Williams %R (14)
+    williams = calculate_williams_r(
+        high,
+        low,
+        close,
+        14,
+    )
+
+    wr_now, wr_prev = _last_two(williams)
+
+    votes["WILLIAMS_R"] = (
+        1 if wr_now < -80 and wr_now > wr_prev
+        else -1 if wr_now > -20 and wr_now < wr_prev
+        else 0
+    )
+
+    # 10. Bull Bear Power (13)
+    ema13 = ema(close, 13)
+
+    bull_power = high - ema13
+    bear_power = low - ema13
+
+    bull_now, bull_prev = _last_two(bull_power)
+    bear_now, bear_prev = _last_two(bear_power)
+
+    votes["BULL_BEAR_POWER"] = (
+        1 if (
+            close[-1] > ema13[-1]
+            and bear_now < 0
+            and bear_now > bear_prev
+        )
+        else -1 if (
+            close[-1] < ema13[-1]
+            and bull_now > 0
+            and bull_now < bull_prev
+        )
+        else 0
+    )
+
+    # 11. Ultimate Oscillator (7, 14, 28)
+    uo = calculate_ultimate_oscillator(
+        high,
+        low,
+        close,
+    )
+
+    votes["ULTIMATE_OSCILLATOR"] = (
+        1 if uo[-1] > 70
+        else -1 if uo[-1] < 30
+        else 0
+    )
+
+    if len(votes) != 11:
+        raise RuntimeError(
+            "Oscillator vote count must equal 11"
+        )
+
+    return votes
+
+
+# ============================================================
+# Public API
+# ============================================================
+
+def calculate_technical_ratings(
+    candles: Sequence[Dict],
+) -> Dict:
+    """
+    Calculate Technical Ratings for one symbol/timeframe.
+
+    candles must contain CLOSED candles only.
+
+    Each candle:
+        {
+            "open": float,
+            "high": float,
+            "low": float,
+            "close": float,
+            "volume": float
+        }
+    """
+
+    data = _validate_candles(candles)
+
+    ma_votes = calculate_ma_votes(data)
+
+    oscillator_votes = calculate_oscillator_votes(data)
+
+    ma_score = float(
+        np.mean(list(ma_votes.values()))
+    )
+
+    oscillator_score = float(
+        np.mean(list(oscillator_votes.values()))
+    )
+
+    # TradingView All rating:
+    # Average of MA rating and Oscillator rating.
+    overall_score = (
+        ma_score + oscillator_score
+    ) / 2.0
+
+    return {
+        "ma_score": ma_score,
+        "oscillator_score": oscillator_score,
+        "overall_score": overall_score,
+
+        "ma_rating": classify_rating(ma_score),
+        "oscillator_rating": classify_rating(
+            oscillator_score
+        ),
+        "all_rating": classify_rating(overall_score),
+
+        "ma_votes": ma_votes,
+        "oscillator_votes": oscillator_votes,
+
+        "ma_vote_count": len(ma_votes),
+        "oscillator_vote_count": len(
+            oscillator_votes
+        ),
+        "total_vote_count": (
+            len(ma_votes) + len(oscillator_votes)
+        ),
+    }
+
+
+def get_direction(rating: str):
+    """
+    Convert rating category to directional group.
+    """
+
+    if rating in ("BUY", "STRONG_BUY"):
+        return "BUY"
+
+    if rating in ("SELL", "STRONG_SELL"):
+        return "SELL"
+
+    return "NEUTRAL"
