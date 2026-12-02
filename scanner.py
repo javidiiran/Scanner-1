@@ -18,6 +18,7 @@ Independent engines:
    - Further reports require a complete reversal.
    - Report includes six timeframes for BTC, XAUT and
      the ten directional daily movers.
+   - Also attaches BTC 30m MACD chart with 50 candles.
 
 Runtime:
    - First cycle starts immediately.
@@ -54,6 +55,7 @@ from config import (
 )
 
 from indicators.macd import detect_macd_crossover
+
 from indicators.technical_ratings import (
     calculate_technical_ratings,
     get_direction,
@@ -73,7 +75,11 @@ from services.telegram import (
     send_engine_error,
 )
 
-from reports.charts import create_macd_report_charts
+from reports.charts import (
+    create_macd_report_charts,
+    create_macd_chart,
+)
+
 from reports.ratings_report import build_ratings_report
 
 
@@ -101,8 +107,6 @@ logger = logging.getLogger("scanner1")
 
 RUNNING = True
 
-# Default: 350 minutes.
-# Can be overridden through GitHub Actions environment.
 MAX_RUNTIME_SECONDS = int(
     os.getenv(
         "MAX_RUNTIME_SECONDS",
@@ -381,7 +385,6 @@ def _get_ranked_symbols(
         and item["symbol"] != XAUT_SYMBOL
     ]
 
-    # Remove duplicates while preserving order.
     symbols = list(dict.fromkeys(symbols))
 
     if len(symbols) != count:
@@ -476,7 +479,6 @@ def run_macd_engine(state: dict) -> None:
             "MACD report contains duplicate symbols"
         )
 
-    # Confirm that XAUT is available.
     ticker_map = get_ticker_map()
 
     if XAUT_SYMBOL not in ticker_map:
@@ -532,7 +534,6 @@ def run_macd_engine(state: dict) -> None:
             images=image_items,
         )
 
-        # Update state only after successful delivery.
         state["macd"]["last_reported_candle"] = (
             result.candle_timestamp
         )
@@ -649,8 +650,6 @@ def _get_symbol_ratings(
 
         one_hour_change = None
 
-        # Fetch 5m candles once. These are used both
-        # for the 5m rating and the 1h price change.
         five_minute_candles = None
 
         try:
@@ -701,7 +700,6 @@ def _get_symbol_ratings(
             "24h": None,
         }
 
-    # Get 24-hour changes in one market-data request.
     try:
         changes = _get_24h_change_map()
 
@@ -721,6 +719,13 @@ def _get_symbol_ratings(
 def run_ratings_engine(state: dict) -> None:
     """
     Independent BTC Technical Ratings engine.
+
+    On every valid initial alignment or complete reversal,
+    send the normal ratings report together with one BTC
+    30m MACD chart containing the latest 50 closed candles.
+
+    This attachment does not change the independent MACD
+    crossover engine or its reporting conditions.
     """
 
     logger.info(
@@ -814,22 +819,68 @@ def run_ratings_engine(state: dict) -> None:
         + f"\n\nزمان گزارش: {_utc_time()}"
     )
 
-    send_signal_report(
-        direction=direction,
-        message=message,
-        images=None,
-    )
+    # --------------------------------------------------------
+    # NEW: BTC 30m MACD chart attachment
+    # --------------------------------------------------------
 
-    # Update state only after successful delivery.
-    state["ratings"]["last_reported_direction"] = (
-        direction
-    )
+    image_items = []
 
-    save_state(state)
+    try:
+        # Fetch closed BTC 30m candles.
+        btc_macd_candles = get_macd_candles(
+            BTC_SYMBOL
+        )
 
-    logger.info(
-        "Technical Ratings report successfully delivered"
-    )
+        # Create chart with the existing chart generator.
+        # The chart generator displays the latest 50 candles.
+        btc_macd_chart_path = create_macd_chart(
+            symbol=BTC_SYMBOL,
+            candles=btc_macd_candles,
+            direction=direction,
+        )
+
+        image_items.append({
+            "symbol": BTC_SYMBOL,
+            "path": btc_macd_chart_path,
+            "caption": (
+                f"{'🟢' if direction == 'BUY' else '🔴'} "
+                f"{direction} | BTC | MACD 30m | "
+                "50 closed candles"
+            ),
+        })
+
+        # Send report text first, followed by the BTC MACD image.
+        send_signal_report(
+            direction=direction,
+            message=message,
+            images=image_items,
+        )
+
+        # Update state only after successful delivery.
+        state["ratings"]["last_reported_direction"] = (
+            direction
+        )
+
+        save_state(state)
+
+        logger.info(
+            "Technical Ratings report with BTC MACD chart "
+            "successfully delivered"
+        )
+
+    finally:
+        # Delete temporary chart after sending or failure.
+        for item in image_items:
+            path = item.get("path")
+
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning(
+                        "Could not remove temporary BTC MACD chart: %s",
+                        path,
+                    )
 
 
 # ============================================================
@@ -901,20 +952,25 @@ def run_forever() -> None:
     logger.info("Scanner 1 started")
     logger.info("BTC symbol: %s", BTC_SYMBOL)
     logger.info("XAUT symbol: %s", XAUT_SYMBOL)
+
     logger.info(
         "Scan interval: %s seconds",
         SCAN_INTERVAL_SECONDS,
     )
+
     logger.info(
         "Maximum runtime: %s seconds (%.1f minutes)",
         MAX_RUNTIME_SECONDS,
         MAX_RUNTIME_SECONDS / 60,
     )
+
     logger.info("MACD engine: BTC 30m")
+
     logger.info(
         "Technical Ratings trigger: %s",
         ", ".join(TRIGGER_TIMEFRAMES),
     )
+
     logger.info("=" * 60)
 
     while RUNNING and time.monotonic() < deadline:
@@ -967,8 +1023,7 @@ def run_forever() -> None:
             sleep_duration,
         )
 
-        # Interruptible sleep. The scanner wakes up
-        # when either the scan interval or runtime ends.
+        # Interruptible sleep.
         while RUNNING and sleep_duration > 0:
             step = min(sleep_duration, 1.0)
 
