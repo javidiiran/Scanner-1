@@ -1,0 +1,11 @@
+
+{
+  "macd": {
+    "last_processed_candle": null,
+    "last_direction": null
+  },
+  "technical_ratings": {
+    "last_reported_direction": null,
+    "last_reported_state": null
+  }
+}
