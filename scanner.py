@@ -5,15 +5,17 @@ Scanner 1 - Kraken Futures
 
 Independent engines:
 
-1. BTC 30m MACD crossover:
+1. BTC 30m Impulse MACD crossover:
+   - Official LazyBear Impulse MACD.
+   - lengthMA=34, lengthSignal=9.
    - Closed candles only.
-   - BUY/SELL on confirmed MACD crossover.
+   - BUY/SELL on confirmed Impulse MACD crossover.
    - Report: BTC + XAUT + 10 directional daily movers.
    - 12 candlestick/MACD charts.
 
 2. BTC Technical Ratings:
-   - Trigger: 5m + 15m + 30m.
-   - All three must agree on BUY or SELL.
+   - Trigger: 5m + 15m + 30m + 1h.
+   - All four must agree on BUY or SELL.
    - First aligned direction generates a report.
    - Further reports require a complete reversal.
    - Report includes six timeframes for BTC, XAUT and
@@ -44,9 +46,6 @@ from config import (
     BTC_SYMBOL,
     XAUT_SYMBOL,
     SCAN_INTERVAL_SECONDS,
-    MACD_FAST,
-    MACD_SLOW,
-    MACD_SIGNAL,
     MACD_REPORT_SYMBOL_COUNT,
     RATINGS_TRIGGER_TIMEFRAMES,
     RATINGS_DISPLAY_TIMEFRAMES,
@@ -54,7 +53,7 @@ from config import (
     STATE_FILE,
 )
 
-from indicators.macd import detect_macd_crossover
+from indicators.macd import detect_impulse_macd_crossover
 
 from indicators.technical_ratings import (
     calculate_technical_ratings,
@@ -382,7 +381,7 @@ def _get_ranked_symbols(
         item["symbol"]
         for item in ranked
         if item.get("symbol")
-        and item["symbol"] != XAUT_SYMBOL
+        and item.get("symbol") != XAUT_SYMBOL
     ]
 
     symbols = list(dict.fromkeys(symbols))
@@ -397,43 +396,42 @@ def _get_ranked_symbols(
 
 
 # ============================================================
-# ENGINE 1 - MACD
+# ENGINE 1 - IMPULSE MACD
 # ============================================================
 
 def run_macd_engine(state: dict) -> None:
     """
-    Independent BTC 30m MACD crossover engine.
+    Independent BTC 30m Impulse MACD crossover engine.
+
+    Uses the official LazyBear Impulse MACD parameters:
+    lengthMA=34, lengthSignal=9.
+
+    The indicator function receives closed OHLC candles.
     """
 
     logger.info(
-        "MACD engine: checking BTC 30m"
+        "Impulse MACD engine: checking BTC 30m"
     )
 
     candles = get_macd_candles(
         BTC_SYMBOL
     )
 
-    closes = [
-        candle["close"]
-        for candle in candles
-    ]
-
     timestamps = [
         candle["time"]
         for candle in candles
     ]
 
-    result = detect_macd_crossover(
-        closes=closes,
+    result = detect_impulse_macd_crossover(
+        candles=candles,
         candle_timestamps=timestamps,
-        fast=MACD_FAST,
-        slow=MACD_SLOW,
-        signal_period=MACD_SIGNAL,
+        length_ma=34,
+        length_signal=9,
     )
 
     if result is None:
         logger.info(
-            "MACD engine: no new confirmed crossover"
+            "Impulse MACD engine: no new confirmed crossover"
         )
         return
 
@@ -448,12 +446,12 @@ def run_macd_engine(state: dict) -> None:
         and result.candle_timestamp <= int(last_reported)
     ):
         logger.info(
-            "MACD engine: crossover candle already processed"
+            "Impulse MACD engine: crossover candle already processed"
         )
         return
 
     logger.info(
-        "MACD crossover detected: %s | candle=%s",
+        "Impulse MACD crossover detected: %s | candle=%s",
         direction,
         result.candle_timestamp,
     )
@@ -512,15 +510,15 @@ def run_macd_engine(state: dict) -> None:
 
         message = (
             f"{'🟢' if direction == 'BUY' else '🔴'} "
-            f"SCANNER 1 | BTC MACD 30m\n\n"
+            f"SCANNER 1 | BTC IMPULSE MACD 30m\n\n"
             f"BTC: {BTC_SYMBOL}\n"
             f"Direction: {direction}\n"
             f"Confirmed closed candle: "
             f"{result.candle_timestamp}\n\n"
-            f"MACD: {result.macd:.8f}\n"
+            f"Impulse MACD (MD): {result.macd:.8f}\n"
             f"Signal: {result.signal:.8f}\n"
             f"Histogram: {result.histogram:.8f}\n\n"
-            f"Previous MACD: {result.previous_macd:.8f}\n"
+            f"Previous MD: {result.previous_macd:.8f}\n"
             f"Previous Signal: {result.previous_signal:.8f}\n\n"
             f"Report time: {_utc_time()}\n\n"
             f"Images: BTC + XAUT + 10 ranked symbols\n"
@@ -545,7 +543,7 @@ def run_macd_engine(state: dict) -> None:
         save_state(state)
 
         logger.info(
-            "MACD report successfully delivered"
+            "Impulse MACD report successfully delivered"
         )
 
     finally:
@@ -591,7 +589,10 @@ def _get_btc_confirmed_direction(
     btc_ratings: Dict[str, dict],
 ) -> Optional[str]:
     """
-    Require all three trigger timeframes to agree.
+    Require all configured trigger timeframes to agree.
+
+    Scanner 1 configuration will use:
+    5m, 15m, 30m and 1h.
 
     STRONG_BUY and BUY are treated as BUY.
     STRONG_SELL and SELL are treated as SELL.
@@ -724,8 +725,8 @@ def run_ratings_engine(state: dict) -> None:
     send the normal ratings report together with one BTC
     30m MACD chart containing the latest 50 closed candles.
 
-    This attachment does not change the independent MACD
-    crossover engine or its reporting conditions.
+    This attachment does not change the independent
+    Impulse MACD crossover engine or its reporting conditions.
     """
 
     logger.info(
@@ -740,7 +741,7 @@ def run_ratings_engine(state: dict) -> None:
 
     if direction is None:
         logger.info(
-            "Technical Ratings: BTC 5m/15m/30m "
+            "Technical Ratings: BTC trigger timeframes "
             "are not aligned"
         )
         return
@@ -788,7 +789,7 @@ def run_ratings_engine(state: dict) -> None:
             "XAUT is unavailable; report will mark it unavailable"
         )
 
-    # BTC already has all six ratings.
+    # BTC already has all display timeframe ratings.
     btc_ratings_for_report = _normalize_rating_map(
         btc_ratings
     )
@@ -820,7 +821,7 @@ def run_ratings_engine(state: dict) -> None:
     )
 
     # --------------------------------------------------------
-    # NEW: BTC 30m MACD chart attachment
+    # BTC 30m MACD chart attachment
     # --------------------------------------------------------
 
     image_items = []
@@ -964,7 +965,7 @@ def run_forever() -> None:
         MAX_RUNTIME_SECONDS / 60,
     )
 
-    logger.info("MACD engine: BTC 30m")
+    logger.info("MACD engine: BTC 30m Impulse MACD")
 
     logger.info(
         "Technical Ratings trigger: %s",
@@ -980,9 +981,9 @@ def run_forever() -> None:
             "Starting new scan cycle"
         )
 
-        # Engine 1: MACD
+        # Engine 1: Impulse MACD
         _run_engine_safely(
-            "MACD 30m",
+            "Impulse MACD 30m",
             run_macd_engine,
             state,
         )
