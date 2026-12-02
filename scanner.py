@@ -19,7 +19,13 @@ Independent engines:
    - Report includes six timeframes for BTC, XAUT and
      the ten directional daily movers.
 
-Both engines run independently every 120 seconds.
+Runtime:
+   - First cycle starts immediately.
+   - Scan interval: 120 seconds by default.
+   - Maximum runtime: 350 minutes by default.
+   - Clean shutdown after the runtime limit.
+   - No overlapping cycles.
+
 No trading or order execution.
 """
 
@@ -28,7 +34,6 @@ import logging
 import os
 import signal
 import sys
-import tempfile
 import time
 
 from datetime import datetime, timezone
@@ -64,7 +69,6 @@ from services.market_data import (
 )
 
 from services.telegram import (
-    send_message,
     send_signal_report,
     send_engine_error,
 )
@@ -92,10 +96,19 @@ logger = logging.getLogger("scanner1")
 
 
 # ============================================================
-# Runtime
+# Runtime configuration
 # ============================================================
 
 RUNNING = True
+
+# Default: 350 minutes.
+# Can be overridden through GitHub Actions environment.
+MAX_RUNTIME_SECONDS = int(
+    os.getenv(
+        "MAX_RUNTIME_SECONDS",
+        str(350 * 60),
+    )
+)
 
 DISPLAY_TIMEFRAMES = tuple(
     RATINGS_DISPLAY_TIMEFRAMES
@@ -635,7 +648,6 @@ def _get_symbol_ratings(
         symbol_ratings = {}
 
         one_hour_change = None
-        twenty_four_hour_change = None
 
         # Fetch 5m candles once. These are used both
         # for the 5m rating and the 1h price change.
@@ -867,6 +879,7 @@ def run_forever() -> None:
     - Next cycle starts after the configured interval.
     - No overlapping cycles.
     - Each engine is isolated from the other.
+    - Stops cleanly after MAX_RUNTIME_SECONDS.
     """
 
     if SCAN_INTERVAL_SECONDS < 10:
@@ -874,7 +887,15 @@ def run_forever() -> None:
             "SCAN_INTERVAL_SECONDS must be at least 10"
         )
 
+    if MAX_RUNTIME_SECONDS <= 0:
+        raise ValueError(
+            "MAX_RUNTIME_SECONDS must be greater than zero"
+        )
+
     state = load_state()
+
+    start_monotonic = time.monotonic()
+    deadline = start_monotonic + MAX_RUNTIME_SECONDS
 
     logger.info("=" * 60)
     logger.info("Scanner 1 started")
@@ -884,6 +905,11 @@ def run_forever() -> None:
         "Scan interval: %s seconds",
         SCAN_INTERVAL_SECONDS,
     )
+    logger.info(
+        "Maximum runtime: %s seconds (%.1f minutes)",
+        MAX_RUNTIME_SECONDS,
+        MAX_RUNTIME_SECONDS / 60,
+    )
     logger.info("MACD engine: BTC 30m")
     logger.info(
         "Technical Ratings trigger: %s",
@@ -891,7 +917,7 @@ def run_forever() -> None:
     )
     logger.info("=" * 60)
 
-    while RUNNING:
+    while RUNNING and time.monotonic() < deadline:
         cycle_start = time.monotonic()
 
         logger.info(
@@ -905,9 +931,12 @@ def run_forever() -> None:
             state,
         )
 
-        # Engine 2: Technical Ratings
-        # This runs even if MACD failed.
-        if RUNNING:
+        # Do not start another engine after the deadline
+        # or after receiving a shutdown signal.
+        if (
+            RUNNING
+            and time.monotonic() < deadline
+        ):
             _run_engine_safely(
                 "Technical Ratings",
                 run_ratings_engine,
@@ -916,28 +945,50 @@ def run_forever() -> None:
 
         elapsed = time.monotonic() - cycle_start
 
-        remaining = max(
+        remaining_scan = max(
             0.0,
             SCAN_INTERVAL_SECONDS - elapsed,
+        )
+
+        remaining_runtime = max(
+            0.0,
+            deadline - time.monotonic(),
+        )
+
+        sleep_duration = min(
+            remaining_scan,
+            remaining_runtime,
         )
 
         logger.info(
             "Cycle completed in %.1f seconds; "
             "next cycle in %.1f seconds",
             elapsed,
-            remaining,
+            sleep_duration,
         )
 
-        # Interruptible sleep.
-        while RUNNING and remaining > 0:
-            step = min(remaining, 1.0)
+        # Interruptible sleep. The scanner wakes up
+        # when either the scan interval or runtime ends.
+        while RUNNING and sleep_duration > 0:
+            step = min(sleep_duration, 1.0)
 
             time.sleep(step)
 
-            remaining -= step
+            sleep_duration -= step
+
+    total_runtime = (
+        time.monotonic() - start_monotonic
+    )
+
+    if total_runtime >= MAX_RUNTIME_SECONDS:
+        logger.info(
+            "Maximum runtime reached: %.1f minutes",
+            total_runtime / 60,
+        )
 
     logger.info(
-        "Scanner 1 stopped cleanly"
+        "Scanner 1 stopped cleanly after %.1f minutes",
+        total_runtime / 60,
     )
 
 
