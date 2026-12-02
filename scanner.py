@@ -1,0 +1,961 @@
+
+#!/usr/bin/env python3
+"""
+Scanner 1 - Kraken Futures
+
+Independent engines:
+
+1. BTC 30m MACD crossover:
+   - Closed candles only.
+   - BUY/SELL on confirmed MACD crossover.
+   - Report: BTC + XAUT + 10 directional daily movers.
+   - 12 candlestick/MACD charts.
+
+2. BTC Technical Ratings:
+   - Trigger: 5m + 15m + 30m.
+   - All three must agree on BUY or SELL.
+   - First aligned direction generates a report.
+   - Further reports require a complete reversal.
+   - Report includes six timeframes for BTC, XAUT and
+     the ten directional daily movers.
+
+Both engines run independently every 120 seconds.
+No trading or order execution.
+"""
+
+import json
+import logging
+import os
+import signal
+import sys
+import tempfile
+import time
+
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
+
+from config import (
+    BTC_SYMBOL,
+    XAUT_SYMBOL,
+    SCAN_INTERVAL_SECONDS,
+    MACD_FAST,
+    MACD_SLOW,
+    MACD_SIGNAL,
+    MACD_REPORT_SYMBOL_COUNT,
+    RATINGS_TRIGGER_TIMEFRAMES,
+    RATINGS_DISPLAY_TIMEFRAMES,
+    RATINGS_REPORT_SYMBOL_COUNT,
+    STATE_FILE,
+)
+
+from indicators.macd import detect_macd_crossover
+from indicators.technical_ratings import (
+    calculate_technical_ratings,
+    get_direction,
+)
+
+from services.market_data import (
+    get_candles,
+    get_rating_candles,
+    get_macd_candles,
+    get_ticker_map,
+    get_top_directional_symbols,
+    get_symbol_changes,
+)
+
+from services.telegram import (
+    send_message,
+    send_signal_report,
+    send_engine_error,
+)
+
+from reports.charts import create_macd_report_charts
+from reports.ratings_report import build_ratings_report
+
+
+# ============================================================
+# Logging
+# ============================================================
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL, logging.INFO),
+    format=(
+        "%(asctime)s | %(levelname)s | "
+        "%(name)s | %(message)s"
+    ),
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+
+logger = logging.getLogger("scanner1")
+
+
+# ============================================================
+# Runtime
+# ============================================================
+
+RUNNING = True
+
+DISPLAY_TIMEFRAMES = tuple(
+    RATINGS_DISPLAY_TIMEFRAMES
+)
+
+TRIGGER_TIMEFRAMES = tuple(
+    RATINGS_TRIGGER_TIMEFRAMES
+)
+
+
+def _handle_shutdown(signum, frame):
+    global RUNNING
+
+    logger.info(
+        "Shutdown signal received: %s",
+        signum,
+    )
+
+    RUNNING = False
+
+
+signal.signal(signal.SIGINT, _handle_shutdown)
+signal.signal(signal.SIGTERM, _handle_shutdown)
+
+
+# ============================================================
+# Persistent state
+# ============================================================
+
+def _default_state() -> dict:
+    return {
+        "version": 1,
+        "macd": {
+            "last_reported_candle": None,
+            "last_reported_direction": None,
+        },
+        "ratings": {
+            "last_reported_direction": None,
+        },
+    }
+
+
+def load_state() -> dict:
+    """
+    Load persistent engine state.
+
+    Invalid or missing state starts with defaults.
+    """
+
+    if not os.path.isfile(STATE_FILE):
+        return _default_state()
+
+    try:
+        with open(
+            STATE_FILE,
+            "r",
+            encoding="utf-8",
+        ) as file:
+            data = json.load(file)
+
+        if not isinstance(data, dict):
+            raise ValueError("State must be a JSON object")
+
+        default = _default_state()
+
+        for engine in ("macd", "ratings"):
+            if not isinstance(data.get(engine), dict):
+                data[engine] = default[engine].copy()
+            else:
+                for key, value in default[engine].items():
+                    data[engine].setdefault(key, value)
+
+        data.setdefault("version", 1)
+
+        return data
+
+    except Exception:
+        logger.exception(
+            "Could not load state file; using defaults"
+        )
+
+        return _default_state()
+
+
+def save_state(state: dict) -> None:
+    """
+    Atomically save state to disk.
+    """
+
+    directory = os.path.dirname(
+        os.path.abspath(STATE_FILE)
+    )
+
+    os.makedirs(
+        directory,
+        exist_ok=True,
+    )
+
+    temporary_path = STATE_FILE + ".tmp"
+
+    with open(
+        temporary_path,
+        "w",
+        encoding="utf-8",
+    ) as file:
+        json.dump(
+            state,
+            file,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+        file.flush()
+        os.fsync(file.fileno())
+
+    os.replace(
+        temporary_path,
+        STATE_FILE,
+    )
+
+
+# ============================================================
+# General helpers
+# ============================================================
+
+def _utc_time() -> str:
+    return datetime.now(
+        timezone.utc
+    ).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _safe_float(value) -> Optional[float]:
+    try:
+        result = float(value)
+
+        if result != result:
+            return None
+
+        if result in (float("inf"), float("-inf")):
+            return None
+
+        return result
+
+    except (TypeError, ValueError):
+        return None
+
+
+def _rating_with_alias(result: Optional[dict]):
+    """
+    ratings_report.py expects the key 'rating'.
+
+    technical_ratings.py returns 'all_rating'.
+
+    Add an in-memory alias without changing either file.
+    """
+
+    if not result:
+        return None
+
+    normalized = dict(result)
+
+    normalized["rating"] = result.get(
+        "all_rating",
+        "UNAVAILABLE",
+    )
+
+    return normalized
+
+
+def _normalize_rating_map(
+    ratings: Dict[str, dict],
+) -> Dict[str, dict]:
+
+    return {
+        timeframe: _rating_with_alias(result)
+        for timeframe, result in ratings.items()
+    }
+
+
+def _fetch_ratings(
+    symbol: str,
+    timeframe: str,
+) -> dict:
+    """
+    Calculate Technical Ratings from closed candles.
+    """
+
+    candles = get_rating_candles(
+        symbol,
+        timeframe,
+    )
+
+    return calculate_technical_ratings(candles)
+
+
+def _get_1h_change_from_5m(
+    candles: List[dict],
+) -> Optional[float]:
+    """
+    Estimate one-hour change using closed 5m candles.
+
+    Compares the latest closed candle with the close
+    twelve 5m candles earlier.
+    """
+
+    if len(candles) < 13:
+        return None
+
+    previous = _safe_float(
+        candles[-13].get("close")
+    )
+
+    current = _safe_float(
+        candles[-1].get("close")
+    )
+
+    if previous is None or current is None or previous == 0:
+        return None
+
+    return (
+        (current - previous)
+        / previous
+    ) * 100.0
+
+
+def _get_24h_change_map() -> Dict[str, float]:
+    """
+    Fetch 24-hour percentage changes once.
+    """
+
+    result = {}
+
+    for item in get_symbol_changes():
+        symbol = item.get("symbol")
+
+        change = _safe_float(
+            item.get("change24h")
+        )
+
+        if symbol and change is not None:
+            result[symbol] = change
+
+    return result
+
+
+# ============================================================
+# Ranking helpers
+# ============================================================
+
+def _get_ranked_symbols(
+    direction: str,
+    count: int,
+) -> List[str]:
+    """
+    Return exactly the requested number of ranked symbols.
+
+    XAUT is excluded by market_data.py because it is
+    reported separately.
+    """
+
+    ranked = get_top_directional_symbols(
+        direction,
+        count=count,
+    )
+
+    symbols = [
+        item["symbol"]
+        for item in ranked
+        if item.get("symbol")
+        and item["symbol"] != XAUT_SYMBOL
+    ]
+
+    # Remove duplicates while preserving order.
+    symbols = list(dict.fromkeys(symbols))
+
+    if len(symbols) != count:
+        raise RuntimeError(
+            f"Need {count} ranked symbols, "
+            f"but only {len(symbols)} are available"
+        )
+
+    return symbols
+
+
+# ============================================================
+# ENGINE 1 - MACD
+# ============================================================
+
+def run_macd_engine(state: dict) -> None:
+    """
+    Independent BTC 30m MACD crossover engine.
+    """
+
+    logger.info(
+        "MACD engine: checking BTC 30m"
+    )
+
+    candles = get_macd_candles(
+        BTC_SYMBOL
+    )
+
+    closes = [
+        candle["close"]
+        for candle in candles
+    ]
+
+    timestamps = [
+        candle["time"]
+        for candle in candles
+    ]
+
+    result = detect_macd_crossover(
+        closes=closes,
+        candle_timestamps=timestamps,
+        fast=MACD_FAST,
+        slow=MACD_SLOW,
+        signal_period=MACD_SIGNAL,
+    )
+
+    if result is None:
+        logger.info(
+            "MACD engine: no new confirmed crossover"
+        )
+        return
+
+    direction = result.direction
+
+    last_reported = state["macd"].get(
+        "last_reported_candle"
+    )
+
+    if (
+        last_reported is not None
+        and result.candle_timestamp <= int(last_reported)
+    ):
+        logger.info(
+            "MACD engine: crossover candle already processed"
+        )
+        return
+
+    logger.info(
+        "MACD crossover detected: %s | candle=%s",
+        direction,
+        result.candle_timestamp,
+    )
+
+    ranked_symbols = _get_ranked_symbols(
+        direction,
+        MACD_REPORT_SYMBOL_COUNT,
+    )
+
+    symbols = [
+        BTC_SYMBOL,
+        XAUT_SYMBOL,
+        *ranked_symbols,
+    ]
+
+    if len(symbols) != 12:
+        raise RuntimeError(
+            "MACD report must contain exactly 12 symbols"
+        )
+
+    if len(set(symbols)) != 12:
+        raise RuntimeError(
+            "MACD report contains duplicate symbols"
+        )
+
+    # Confirm that XAUT is available.
+    ticker_map = get_ticker_map()
+
+    if XAUT_SYMBOL not in ticker_map:
+        raise RuntimeError(
+            "XAUT ticker unavailable; MACD report not sent"
+        )
+
+    candles_by_symbol = {}
+
+    for symbol in symbols:
+        logger.info(
+            "MACD chart data: %s",
+            symbol,
+        )
+
+        candles_by_symbol[symbol] = get_candles(
+            symbol=symbol,
+            timeframe="30m",
+            limit=100,
+            closed_only=True,
+        )
+
+    image_items = []
+
+    try:
+        image_items = create_macd_report_charts(
+            symbols=symbols,
+            candles_by_symbol=candles_by_symbol,
+            direction=direction,
+        )
+
+        message = (
+            f"{'🟢' if direction == 'BUY' else '🔴'} "
+            f"SCANNER 1 | BTC MACD 30m\n\n"
+            f"BTC: {BTC_SYMBOL}\n"
+            f"Direction: {direction}\n"
+            f"Confirmed closed candle: "
+            f"{result.candle_timestamp}\n\n"
+            f"MACD: {result.macd:.8f}\n"
+            f"Signal: {result.signal:.8f}\n"
+            f"Histogram: {result.histogram:.8f}\n\n"
+            f"Previous MACD: {result.previous_macd:.8f}\n"
+            f"Previous Signal: {result.previous_signal:.8f}\n\n"
+            f"Report time: {_utc_time()}\n\n"
+            f"Images: BTC + XAUT + 10 ranked symbols\n"
+            f"Ranking: 24-hour percentage change\n"
+            f"Source: Kraken Futures"
+        )
+
+        send_signal_report(
+            direction=direction,
+            message=message,
+            images=image_items,
+        )
+
+        # Update state only after successful delivery.
+        state["macd"]["last_reported_candle"] = (
+            result.candle_timestamp
+        )
+
+        state["macd"]["last_reported_direction"] = (
+            direction
+        )
+
+        save_state(state)
+
+        logger.info(
+            "MACD report successfully delivered"
+        )
+
+    finally:
+        for item in image_items:
+            path = item.get("path")
+
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning(
+                        "Could not remove temporary chart: %s",
+                        path,
+                    )
+
+
+# ============================================================
+# ENGINE 2 - TECHNICAL RATINGS
+# ============================================================
+
+def _get_btc_ratings() -> Dict[str, dict]:
+    """
+    Calculate BTC ratings for all six display timeframes.
+    """
+
+    results = {}
+
+    for timeframe in DISPLAY_TIMEFRAMES:
+        logger.info(
+            "BTC Technical Ratings: %s",
+            timeframe,
+        )
+
+        results[timeframe] = _fetch_ratings(
+            BTC_SYMBOL,
+            timeframe,
+        )
+
+    return results
+
+
+def _get_btc_confirmed_direction(
+    btc_ratings: Dict[str, dict],
+) -> Optional[str]:
+    """
+    Require all three trigger timeframes to agree.
+
+    STRONG_BUY and BUY are treated as BUY.
+    STRONG_SELL and SELL are treated as SELL.
+    NEUTRAL is never accepted.
+    """
+
+    directions = []
+
+    for timeframe in TRIGGER_TIMEFRAMES:
+        result = btc_ratings.get(timeframe)
+
+        if not result:
+            return None
+
+        rating = result.get("all_rating")
+
+        direction = get_direction(rating)
+
+        if direction == "NEUTRAL":
+            return None
+
+        directions.append(direction)
+
+    if len(set(directions)) != 1:
+        return None
+
+    direction = directions[0]
+
+    if direction not in ("BUY", "SELL"):
+        return None
+
+    return direction
+
+
+def _get_symbol_ratings(
+    symbols: List[str],
+) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+    """
+    Fetch six timeframe ratings and price changes
+    for XAUT and the ten ranked symbols.
+
+    Individual symbol/timeframe failures are logged.
+    Other symbols continue to be processed.
+    """
+
+    ratings_by_symbol = {}
+    price_changes = {}
+
+    for symbol in symbols:
+        logger.info(
+            "Technical Ratings report data: %s",
+            symbol,
+        )
+
+        symbol_ratings = {}
+
+        one_hour_change = None
+        twenty_four_hour_change = None
+
+        # Fetch 5m candles once. These are used both
+        # for the 5m rating and the 1h price change.
+        five_minute_candles = None
+
+        try:
+            five_minute_candles = get_rating_candles(
+                symbol,
+                "5m",
+            )
+
+            symbol_ratings["5m"] = (
+                calculate_technical_ratings(
+                    five_minute_candles
+                )
+            )
+
+            one_hour_change = _get_1h_change_from_5m(
+                five_minute_candles
+            )
+
+        except Exception:
+            logger.exception(
+                "Could not calculate %s 5m rating",
+                symbol,
+            )
+
+        for timeframe in DISPLAY_TIMEFRAMES:
+            if timeframe == "5m":
+                continue
+
+            try:
+                symbol_ratings[timeframe] = _fetch_ratings(
+                    symbol,
+                    timeframe,
+                )
+
+            except Exception:
+                logger.exception(
+                    "Could not calculate %s %s rating",
+                    symbol,
+                    timeframe,
+                )
+
+        ratings_by_symbol[symbol] = (
+            _normalize_rating_map(symbol_ratings)
+        )
+
+        price_changes[symbol] = {
+            "1h": one_hour_change,
+            "24h": None,
+        }
+
+    # Get 24-hour changes in one market-data request.
+    try:
+        changes = _get_24h_change_map()
+
+        for symbol in symbols:
+            price_changes[symbol]["24h"] = (
+                changes.get(symbol)
+            )
+
+    except Exception:
+        logger.exception(
+            "Could not retrieve 24-hour price changes"
+        )
+
+    return ratings_by_symbol, price_changes
+
+
+def run_ratings_engine(state: dict) -> None:
+    """
+    Independent BTC Technical Ratings engine.
+    """
+
+    logger.info(
+        "Technical Ratings engine: checking BTC"
+    )
+
+    btc_ratings = _get_btc_ratings()
+
+    direction = _get_btc_confirmed_direction(
+        btc_ratings
+    )
+
+    if direction is None:
+        logger.info(
+            "Technical Ratings: BTC 5m/15m/30m "
+            "are not aligned"
+        )
+        return
+
+    previous_direction = state["ratings"].get(
+        "last_reported_direction"
+    )
+
+    if previous_direction == direction:
+        logger.info(
+            "Technical Ratings: direction unchanged (%s)",
+            direction,
+        )
+        return
+
+    if previous_direction not in (None, "BUY", "SELL"):
+        logger.warning(
+            "Unknown previous ratings direction: %s",
+            previous_direction,
+        )
+
+    logger.info(
+        "Technical Ratings confirmed: %s",
+        direction,
+    )
+
+    ranked_symbols = _get_ranked_symbols(
+        direction,
+        RATINGS_REPORT_SYMBOL_COUNT,
+    )
+
+    symbols = [
+        XAUT_SYMBOL,
+        *ranked_symbols,
+    ]
+
+    ticker_map = get_ticker_map()
+
+    xaut_available = (
+        XAUT_SYMBOL in ticker_map
+    )
+
+    if not xaut_available:
+        logger.warning(
+            "XAUT is unavailable; report will mark it unavailable"
+        )
+
+    # BTC already has all six ratings.
+    btc_ratings_for_report = _normalize_rating_map(
+        btc_ratings
+    )
+
+    ratings_by_symbol, price_changes = (
+        _get_symbol_ratings(symbols)
+    )
+
+    message = build_ratings_report(
+        direction=direction,
+        btc_ratings=btc_ratings_for_report,
+        symbols=symbols,
+        ratings_by_symbol=ratings_by_symbol,
+        price_changes=price_changes,
+        xaut_available=xaut_available,
+    )
+
+    # Include the trigger state explicitly.
+    trigger_summary = "\n".join(
+        f"{tf}: {btc_ratings[tf]['all_rating']}"
+        for tf in TRIGGER_TIMEFRAMES
+    )
+
+    message = (
+        message
+        + "\n\nتأیید جهت بیت‌کوین:\n"
+        + trigger_summary
+        + f"\n\nزمان گزارش: {_utc_time()}"
+    )
+
+    send_signal_report(
+        direction=direction,
+        message=message,
+        images=None,
+    )
+
+    # Update state only after successful delivery.
+    state["ratings"]["last_reported_direction"] = (
+        direction
+    )
+
+    save_state(state)
+
+    logger.info(
+        "Technical Ratings report successfully delivered"
+    )
+
+
+# ============================================================
+# Independent engine execution
+# ============================================================
+
+def _run_engine_safely(
+    engine_name: str,
+    engine_function,
+    state: dict,
+) -> None:
+    """
+    An engine failure must never prevent the other engine
+    from running in the same scan cycle.
+    """
+
+    try:
+        engine_function(state)
+
+    except Exception as exc:
+        logger.exception(
+            "%s engine failed",
+            engine_name,
+        )
+
+        try:
+            send_engine_error(
+                engine_name,
+                exc,
+            )
+        except Exception:
+            logger.exception(
+                "Could not send %s error notification",
+                engine_name,
+            )
+
+
+# ============================================================
+# Main scanner loop
+# ============================================================
+
+def run_forever() -> None:
+    """
+    Continuous scanner loop.
+
+    - First cycle starts immediately.
+    - Next cycle starts after the configured interval.
+    - No overlapping cycles.
+    - Each engine is isolated from the other.
+    """
+
+    if SCAN_INTERVAL_SECONDS < 10:
+        raise ValueError(
+            "SCAN_INTERVAL_SECONDS must be at least 10"
+        )
+
+    state = load_state()
+
+    logger.info("=" * 60)
+    logger.info("Scanner 1 started")
+    logger.info("BTC symbol: %s", BTC_SYMBOL)
+    logger.info("XAUT symbol: %s", XAUT_SYMBOL)
+    logger.info(
+        "Scan interval: %s seconds",
+        SCAN_INTERVAL_SECONDS,
+    )
+    logger.info("MACD engine: BTC 30m")
+    logger.info(
+        "Technical Ratings trigger: %s",
+        ", ".join(TRIGGER_TIMEFRAMES),
+    )
+    logger.info("=" * 60)
+
+    while RUNNING:
+        cycle_start = time.monotonic()
+
+        logger.info(
+            "Starting new scan cycle"
+        )
+
+        # Engine 1: MACD
+        _run_engine_safely(
+            "MACD 30m",
+            run_macd_engine,
+            state,
+        )
+
+        # Engine 2: Technical Ratings
+        # This runs even if MACD failed.
+        if RUNNING:
+            _run_engine_safely(
+                "Technical Ratings",
+                run_ratings_engine,
+                state,
+            )
+
+        elapsed = time.monotonic() - cycle_start
+
+        remaining = max(
+            0.0,
+            SCAN_INTERVAL_SECONDS - elapsed,
+        )
+
+        logger.info(
+            "Cycle completed in %.1f seconds; "
+            "next cycle in %.1f seconds",
+            elapsed,
+            remaining,
+        )
+
+        # Interruptible sleep.
+        while RUNNING and remaining > 0:
+            step = min(remaining, 1.0)
+
+            time.sleep(step)
+
+            remaining -= step
+
+    logger.info(
+        "Scanner 1 stopped cleanly"
+    )
+
+
+# ============================================================
+# Entry point
+# ============================================================
+
+if __name__ == "__main__":
+    try:
+        run_forever()
+
+    except KeyboardInterrupt:
+        logger.info(
+            "Scanner interrupted by keyboard"
+        )
+
+    except Exception:
+        logger.exception(
+            "Fatal Scanner 1 error"
+        )
+        sys.exit(1)
