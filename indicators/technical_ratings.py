@@ -1,4 +1,3 @@
-
 """
 Scanner 1 - TradingView-style Technical Ratings
 
@@ -650,12 +649,9 @@ def calculate_oscillator_votes(data):
         else 0
     )
 
-    # 6. Momentum (10)
-    momentum = close - np.roll(close, 10)
-
-    momentum[-10:] = (
-        close[-10:] - close[:-10]
-    )
+    # 6. Momentum (10) - FIXED
+    momentum = np.full(len(close), np.nan)
+    momentum[10:] = close[10:] - close[:-10]
 
     votes["MOMENTUM_10"] = _direction(
         momentum[-1],
