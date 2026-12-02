@@ -3,7 +3,7 @@
 Scanner 1 - MACD Indicators
 
 Standard MACD functions are preserved.
-Impulse MACD follows the LazyBear formula.
+Impulse MACD follows the original LazyBear formula.
 
 Closed candles only.
 """
@@ -25,6 +25,10 @@ class MACDResult:
     candle_timestamp: int
     direction: Optional[str]
 
+
+# ============================================================
+# STANDARD MACD
+# ============================================================
 
 def ema(values: Sequence[float], period: int) -> np.ndarray:
     """Calculate Exponential Moving Average."""
@@ -56,7 +60,7 @@ def calculate_macd(
     slow: int = 26,
     signal_period: int = 9,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Calculate standard MACD line, signal line and histogram."""
+
     prices = np.asarray(closes, dtype=float)
 
     if prices.ndim != 1:
@@ -82,12 +86,15 @@ def calculate_macd(
     slow_ema = ema(prices, slow)
 
     macd_line = fast_ema - slow_ema
+
     valid_macd = macd_line[np.isfinite(macd_line)]
 
     signal_valid = ema(valid_macd, signal_period)
+
     signal_line = np.full(len(prices), np.nan)
 
     start = len(prices) - len(valid_macd)
+
     signal_line[start:] = signal_valid
 
     histogram = macd_line - signal_line
@@ -102,11 +109,7 @@ def detect_macd_crossover(
     slow: int = 26,
     signal_period: int = 9,
 ) -> Optional[MACDResult]:
-    """
-    Detect the latest confirmed standard MACD crossover.
 
-    Input must contain CLOSED candles only.
-    """
     prices = np.asarray(closes, dtype=float)
     timestamps = np.asarray(candle_timestamps)
 
@@ -127,6 +130,7 @@ def detect_macd_crossover(
 
     current_macd = float(macd_line[-1])
     current_signal = float(signal_line[-1])
+
     previous_macd = float(macd_line[-2])
     previous_signal = float(signal_line[-2])
 
@@ -147,6 +151,7 @@ def detect_macd_crossover(
 
     if bullish_cross:
         direction = "BUY"
+
     elif bearish_cross:
         direction = "SELL"
 
@@ -166,14 +171,14 @@ def detect_macd_crossover(
 
 
 # ============================================================
-# IMPULSE MACD - LAZYBEAR
+# IMPULSE MACD - ORIGINAL LAZYBEAR
 # ============================================================
 
 def smma(
     values: Sequence[float],
     period: int,
 ) -> np.ndarray:
-    """Calculate Smoothed Moving Average (SMMA/RMA)."""
+
     data = np.asarray(values, dtype=float)
 
     if period <= 0:
@@ -194,7 +199,8 @@ def smma(
 
     for index in range(period, len(data)):
         result[index] = (
-            result[index - 1] * (period - 1) + data[index]
+            result[index - 1] * (period - 1)
+            + data[index]
         ) / period
 
     return result
@@ -204,7 +210,7 @@ def sma(
     values: Sequence[float],
     period: int,
 ) -> np.ndarray:
-    """Calculate Simple Moving Average."""
+
     data = np.asarray(values, dtype=float)
 
     if period <= 0:
@@ -232,6 +238,63 @@ def sma(
     return result
 
 
+def _pine_ema(
+    values: Sequence[float],
+    period: int,
+) -> np.ndarray:
+    """
+    EMA initialized from the first source value.
+    Used for LazyBear's ZLEMA calculation.
+    """
+
+    data = np.asarray(values, dtype=float)
+
+    if period <= 0:
+        raise ValueError("EMA period must be positive")
+
+    if data.ndim != 1:
+        raise ValueError("EMA input must be one-dimensional")
+
+    if not np.all(np.isfinite(data)):
+        raise ValueError("EMA input contains invalid values")
+
+    if len(data) == 0:
+        return np.asarray([], dtype=float)
+
+    result = np.empty(len(data), dtype=float)
+
+    alpha = 2.0 / (period + 1.0)
+
+    result[0] = data[0]
+
+    for index in range(1, len(data)):
+        result[index] = (
+            alpha * data[index]
+            + (1.0 - alpha) * result[index - 1]
+        )
+
+    return result
+
+
+def zlema(
+    values: Sequence[float],
+    period: int,
+) -> np.ndarray:
+    """
+    Original LazyBear ZLEMA:
+
+    EMA1 = EMA(src, length)
+    EMA2 = EMA(EMA1, length)
+    ZLEMA = EMA1 + (EMA1 - EMA2)
+    """
+
+    ema1 = _pine_ema(values, period)
+
+    ema2 = _pine_ema(ema1, period)
+
+    return ema1 + (ema1 - ema2)
+
+
 def calculate_impulse_macd(
     highs: Sequence[float],
     lows: Sequence[float],
@@ -240,22 +303,20 @@ def calculate_impulse_macd(
     length_signal: int = 9,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Calculate LazyBear Impulse MACD.
+    Original LazyBear Impulse MACD.
 
-    Formula:
+    src = HLC3
+    hi = SMMA(high, lengthMA)
+    lo = SMMA(low, lengthMA)
+    mi = ZLEMA(src, lengthMA)
 
-        src = (high + low + close) / 3
+    md = mi > hi ? mi-hi :
+         mi < lo ? mi-lo : 0
 
-        hi = SMMA(high, lengthMA)
-        lo = SMMA(low, lengthMA)
-        mi = EMA(src, lengthMA)
-
-        md = mi > hi ? mi - hi :
-             mi < lo ? mi - lo : 0
-
-        signal = SMA(md, lengthSignal)
-        histogram = md - signal
+    signal = SMA(md, lengthSignal)
+    histogram = md - signal
     """
+
     high = np.asarray(highs, dtype=float)
     low = np.asarray(lows, dtype=float)
     close = np.asarray(closes, dtype=float)
@@ -294,43 +355,46 @@ def calculate_impulse_macd(
 
     high_smma = smma(high, length_ma)
     low_smma = smma(low, length_ma)
-    source_ema = ema(source, length_ma)
+
+    source_zlema = zlema(
+        source,
+        length_ma,
+    )
 
     md = np.zeros(len(close), dtype=float)
 
     valid_start = length_ma - 1
 
     for index in range(valid_start, len(close)):
-        if source_ema[index] > high_smma[index]:
+
+        if source_zlema[index] > high_smma[index]:
+
             md[index] = (
-                source_ema[index] - high_smma[index]
+                source_zlema[index] - high_smma[index]
             )
-        elif source_ema[index] < low_smma[index]:
+
+        elif source_zlema[index] < low_smma[index]:
+
             md[index] = (
-                source_ema[index] - low_smma[index]
+                source_zlema[index] - low_smma[index]
             )
+
         else:
             md[index] = 0.0
 
-    valid_md = md[valid_start:]
-
-    signal_valid = sma(
-        valid_md,
+    signal_line = sma(
+        md,
         length_signal,
     )
-
-    signal_line = np.full(len(close), np.nan)
-
-    signal_start = valid_start + length_signal - 1
-
-    signal_line[signal_start:] = signal_valid[
-        length_signal - 1:
-    ]
 
     histogram = md - signal_line
 
     return md, signal_line, histogram
 
+
+# ============================================================
+# IMPULSE MACD CROSSOVER DETECTION
+# ============================================================
 
 def detect_impulse_macd_crossover(
     candles: Sequence[dict],
@@ -339,21 +403,25 @@ def detect_impulse_macd_crossover(
     length_signal: int = 9,
 ) -> Optional[MACDResult]:
     """
-    Detect a NEW confirmed Impulse MACD crossover.
+    Detect ONLY a new Impulse MACD crossover.
 
-    Only the latest two CLOSED candles are evaluated.
+    Latest two CLOSED candles are evaluated.
 
     BUY:
-        Previous MD < previous Signal
-        Current MD > current Signal
+        Previous MD < Previous Signal
+        Current MD > Current Signal
 
     SELL:
-        Previous MD > previous Signal
-        Current MD < current Signal
+        Previous MD > Previous Signal
+        Current MD < Current Signal
 
-    Zero values, equality, touching, and unchanged lines
-    are not accepted as a crossover.
+    No position-only signal.
+
+    No report without a new crossover.
+
+    Zero MD alone does not invalidate a real crossover.
     """
+
     timestamps = np.asarray(candle_timestamps)
 
     if len(candles) != len(timestamps):
@@ -365,10 +433,23 @@ def detect_impulse_macd_crossover(
         raise ValueError("Insufficient closed candles")
 
     try:
-        highs = [float(candle["high"]) for candle in candles]
-        lows = [float(candle["low"]) for candle in candles]
-        closes = [float(candle["close"]) for candle in candles]
+        highs = [
+            float(candle["high"])
+            for candle in candles
+        ]
+
+        lows = [
+            float(candle["low"])
+            for candle in candles
+        ]
+
+        closes = [
+            float(candle["close"])
+            for candle in candles
+        ]
+
     except (KeyError, TypeError, ValueError) as exc:
+
         raise ValueError(
             "Candles must contain valid high, low and close fields"
         ) from exc
@@ -402,45 +483,28 @@ def detect_impulse_macd_crossover(
     if not all(np.isfinite(value) for value in values):
         return None
 
-    # Zero MD or Signal is neutral and cannot confirm a signal.
-    if (
-        current_md == 0.0
-        or current_signal == 0.0
-        or previous_md == 0.0
-        or previous_signal == 0.0
-    ):
-        return None
+    previous_difference = (
+        previous_md - previous_signal
+    )
 
-    previous_difference = previous_md - previous_signal
-    current_difference = current_md - current_signal
-
-    # Exact equality or touching is not a valid crossover.
-    if previous_difference == 0.0 or current_difference == 0.0:
-        return None
-
-    # Reject unchanged/flat MD or Signal lines.
-    if current_md == previous_md:
-        return None
-
-    if current_signal == previous_signal:
-        return None
+    current_difference = (
+        current_md - current_signal
+    )
 
     direction = None
 
-    bullish_cross = (
+    # Strict crossing: negative to positive.
+    if (
         previous_difference < 0.0
         and current_difference > 0.0
-    )
-
-    bearish_cross = (
-        previous_difference > 0.0
-        and current_difference < 0.0
-    )
-
-    if bullish_cross:
+    ):
         direction = "BUY"
 
-    elif bearish_cross:
+    # Strict crossing: positive to negative.
+    elif (
+        previous_difference > 0.0
+        and current_difference < 0.0
+    ):
         direction = "SELL"
 
     if direction is None:
