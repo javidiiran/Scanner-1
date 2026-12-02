@@ -10,6 +10,7 @@ Independent engines:
    - lengthMA=34, lengthSignal=9.
    - Closed candles only.
    - BUY/SELL on confirmed Impulse MACD crossover.
+   - Neutral MD values are ignored.
    - Report: BTC + XAUT + 10 directional daily movers.
    - 12 Impulse MACD charts.
 
@@ -41,6 +42,7 @@ import time
 import tempfile
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
 from config import (
@@ -53,8 +55,6 @@ from config import (
     RATINGS_REPORT_SYMBOL_COUNT,
     STATE_FILE,
 )
-
-from indicators.macd import detect_impulse_macd_crossover
 
 from indicators.technical_ratings import (
     calculate_technical_ratings,
@@ -544,6 +544,102 @@ def _calculate_impulse_macd(
     return md, signal_line
 
 
+def detect_impulse_macd_crossover(
+    candles: List[dict],
+    candle_timestamps: List[int],
+    length_ma: int = 34,
+    length_signal: int = 9,
+):
+    """
+    Detect a NEW Impulse MACD crossover using
+    the exact same calculation as the chart.
+
+    BUY:
+        Previous MD < Previous Signal
+        Current MD > Current Signal
+
+    SELL:
+        Previous MD > Previous Signal
+        Current MD < Current Signal
+
+    Neutral MD == 0 is ignored.
+
+    Uses the latest two CLOSED candles.
+    No next-candle confirmation is required.
+    """
+
+    if len(candles) != len(candle_timestamps):
+        raise ValueError(
+            "Candles and timestamps must have equal lengths"
+        )
+
+    if len(candles) < length_ma + length_signal:
+        return None
+
+    md, signal_line = _calculate_impulse_macd(
+        candles,
+        length_ma=length_ma,
+        length_signal=length_signal,
+    )
+
+    previous_md = md[-2]
+    current_md = md[-1]
+
+    previous_signal = signal_line[-2]
+    current_signal = signal_line[-1]
+
+    if any(
+        value is None
+        for value in (
+            previous_md,
+            current_md,
+            previous_signal,
+            current_signal,
+        )
+    ):
+        return None
+
+    # Ignore neutral Impulse states.
+    if previous_md == 0.0 or current_md == 0.0:
+        return None
+
+    previous_difference = (
+        previous_md - previous_signal
+    )
+
+    current_difference = (
+        current_md - current_signal
+    )
+
+    direction = None
+
+    if (
+        previous_difference < 0.0
+        and current_difference > 0.0
+    ):
+        direction = "BUY"
+
+    elif (
+        previous_difference > 0.0
+        and current_difference < 0.0
+    ):
+        direction = "SELL"
+
+    if direction is None:
+        return None
+
+    return SimpleNamespace(
+        direction=direction,
+        macd=float(current_md),
+        signal=float(current_signal),
+        histogram=float(current_difference),
+        previous_macd=float(previous_md),
+        previous_signal=float(previous_signal),
+        previous_histogram=float(previous_difference),
+        candle_timestamp=int(candle_timestamps[-1]),
+    )
+
+
 def _create_impulse_macd_chart(
     symbol: str,
     candles: List[dict],
@@ -557,9 +653,7 @@ def _create_impulse_macd_chart(
       - Impulse MACD (MD)
       - Impulse MACD Signal
 
-    Confirmed line crossings are marked:
-      - BUY: MD crosses above Signal
-      - SELL: MD crosses below Signal
+    Only genuine non-neutral line crossings are marked.
 
     No histogram is plotted.
     """
@@ -583,8 +677,6 @@ def _create_impulse_macd_chart(
         length_ma=34,
         length_signal=9,
     )
-
-    x_values = list(range(len(chart_candles)))
 
     valid_md_x = []
     valid_md = []
@@ -626,7 +718,7 @@ def _create_impulse_macd_chart(
             linewidth=1.6,
         )
 
-        # Mark confirmed crossings on the plotted data.
+        # Mark only valid non-neutral crossings.
         for i in range(1, len(chart_candles)):
             if (
                 md[i - 1] is None
@@ -644,9 +736,13 @@ def _create_impulse_macd_chart(
                 md[i] - signal_line[i]
             )
 
+            # BUY: genuine upward crossover.
+            # Both MD values must be non-zero.
             if (
-                previous_difference <= 0
-                and current_difference > 0
+                md[i - 1] != 0.0
+                and md[i] != 0.0
+                and previous_difference < 0.0
+                and current_difference > 0.0
             ):
                 ax.scatter(
                     i,
@@ -668,9 +764,13 @@ def _create_impulse_macd_chart(
                     fontweight="bold",
                 )
 
+            # SELL: genuine downward crossover.
+            # Both MD values must be non-zero.
             elif (
-                previous_difference >= 0
-                and current_difference < 0
+                md[i - 1] != 0.0
+                and md[i] != 0.0
+                and previous_difference > 0.0
+                and current_difference < 0.0
             ):
                 ax.scatter(
                     i,
@@ -736,9 +836,6 @@ def _create_impulse_macd_chart(
         )
 
         return chart_path
-
-    except Exception:
-        raise
 
     finally:
         plt.close(fig)
