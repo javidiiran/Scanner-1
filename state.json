@@ -2,8 +2,8 @@
   "macd": {
     "last_processed_candle": null,
     "last_direction": null,
-    "last_reported_candle": null,
-    "last_reported_direction": null
+    "last_reported_candle": 1796313600000,
+    "last_reported_direction": "BUY"
   },
   "technical_ratings": {
     "last_reported_direction": null,
