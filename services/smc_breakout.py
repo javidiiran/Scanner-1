@@ -25,6 +25,7 @@ from typing import Callable, Optional
 from config import BTC_SYMBOL
 
 from services.market_data import (
+    get_all_tickers,
     get_all_tradeable_symbols,
     get_candles,
 )
@@ -596,14 +597,23 @@ def create_report_chart(
     )
 
 
-def _scan_symbol(symbol: str) -> Optional[dict]:
+def _scan_symbol(
+    symbol: str,
+    required_direction: Optional[str] = None,
+    lookback: int = 1,
+) -> Optional[dict]:
+    """
+    BTC uses the default one-candle window. Other symbols are checked across
+    their latest three closed 15m candles after BTC authorizes the report.
+    Only events matching required_direction qualify when it is supplied.
+    """
     candles = _fetch_closed_15m_candles(symbol)
     boxes = build_all_smc_boxes(candles)
     if not boxes:
         return None
 
     latest_index = len(candles) - 1
-    latest_candle = candles[latest_index]
+    first_eligible_index = max(0, latest_index - max(1, int(lookback)) + 1)
     candidates = []
 
     for kind, block in boxes:
@@ -612,14 +622,17 @@ def _scan_symbol(symbol: str) -> Optional[dict]:
             continue
 
         breakout_index, direction = breakout
-        if breakout_index != latest_index:
+        if breakout_index < first_eligible_index:
+            continue
+        if required_direction and direction != required_direction:
             continue
 
+        breakout_candle = candles[breakout_index]
         low, high = ob_price_bounds(block)
         distance = (
-            latest_candle.close - high
+            breakout_candle.close - high
             if direction == "BUY"
-            else low - latest_candle.close
+            else low - breakout_candle.close
         )
         creation_time = candles[block.created_index].time
         source_time = candles[block.source_index].time
@@ -635,8 +648,8 @@ def _scan_symbol(symbol: str) -> Optional[dict]:
             "bias": block.bias,
             "low": low,
             "high": high,
-            "close": latest_candle.close,
-            "candle_time": latest_candle.time,
+            "close": breakout_candle.close,
+            "candle_time": breakout_candle.time,
             "creation_time": creation_time,
             "event_id": event_id,
             "distance": distance,
@@ -668,39 +681,111 @@ def _format_utc(timestamp_ms: int) -> str:
     ).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def _build_alert_message(events: list[dict]) -> str:
+def _format_percent(value: Optional[float]) -> str:
+    if value is None:
+        return "ناموجود"
+    return f"{value:+.2f}%"
+
+
+def _build_alert_message(
+    btc_event: dict,
+    altcoin_events: list[dict],
+) -> str:
+    is_buy = btc_event["direction"] == "BUY"
+    marker = "🟢" if is_buy else "🔴"
+    box_color = "آبی / صعودی" if is_buy else "قرمز / نزولی"
+    box_kind = (
+        "Internal Order Block"
+        if btc_event["kind"] == "internal"
+        else "Swing Order Block"
+    )
+
     lines = [
         "📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT",
         "فقط کندل‌های بسته‌شده ۱۵ دقیقه‌ای",
-        "هشدار روی اولین بسته‌شدن بعد از تشکیل باکس معتبر",
+        "محرک گزارش: شکست معتبر BTC روی آخرین کندل بسته‌شده",
         "",
+        f"{marker} {btc_event['direction']} | {btc_event['symbol']} (BTC)",
+        f"نوع باکس: {box_kind} | رنگ: {box_color}",
+        f"محدوده باکس: {btc_event['low']:.10g} تا {btc_event['high']:.10g}",
+        f"قیمت بسته‌شدن کندل شکست: {btc_event['close']:.10g}",
+        f"زمان تشکیل باکس: {_format_utc(btc_event['creation_time'])}",
+        f"زمان کندل شکست: {_format_utc(btc_event['candle_time'])}",
+        "",
+        f"📋 ارزهای دارای شکست SMC هم‌جهت با BTC در سه کندل بسته‌شده اخیر ({len(altcoin_events)} نماد)",
+        "مرتب‌سازی: بیشترین رشد ۲۴ ساعته به کمترین",
+        "🟢 BUY | 🔴 SELL",
     ]
 
+    for index, event in enumerate(altcoin_events, start=1):
+        event_marker = "🟢" if event["direction"] == "BUY" else "🔴"
+        lines.append(
+            f"{index}. {event_marker} {event['symbol']} | "
+            f"روزانه: {_format_percent(event.get('change24h'))} | "
+            f"ساعتی: {_format_percent(event.get('change1h'))} | "
+            f"کندل شکست: {_format_utc(event['candle_time'])}"
+        )
+
+    if not altcoin_events:
+        lines.append("در سه کندل اخیر، ارز دیگری با شکست هم‌جهت BTC پیدا نشد.")
+
+    lines.extend([
+        "",
+        "فهرست شامل تمام نمادهای واجد شرایط است؛ تعداد محدودیتی ندارد.",
+        "فقط BTC مجوز ارسال گزارش و شروع کول‌داون ۶۰ دقیقه‌ای را دارد.",
+    ])
+    return "\\n".join(lines).strip()
+
+
+def _attach_market_changes(events: list[dict]) -> None:
+    """Attach Kraken 24h ticker change and closed-candle 1h change."""
+    ticker_changes = {}
+    try:
+        for ticker in get_all_tickers():
+            symbol = str(ticker.get("symbol", "")).upper()
+            raw_change = ticker.get("change24h")
+            if not symbol or raw_change is None:
+                continue
+            try:
+                value = float(raw_change)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                ticker_changes[symbol] = value
+    except Exception:
+        LOG.exception("Could not retrieve Kraken ticker changes for SMC report")
+
+    def one_hour_change(symbol: str) -> Optional[float]:
+        try:
+            candles = get_candles(
+                symbol=symbol,
+                timeframe="5m",
+                limit=13,
+                closed_only=True,
+            )
+            if len(candles) < 13:
+                return None
+            previous = float(candles[-13]["close"])
+            current = float(candles[-1]["close"])
+            if not math.isfinite(previous) or not math.isfinite(current) or previous == 0:
+                return None
+            return (current - previous) / previous * 100.0
+        except Exception:
+            LOG.exception("Could not calculate 1h change for %s", symbol)
+            return None
+
     for event in events:
-        is_buy = event["direction"] == "BUY"
-        marker = "🟢" if is_buy else "🔴"
-        box_color = (
-            "آبی / صعودی"
-            if is_buy
-            else "قرمز / نزولی"
-        )
-        box_kind = (
-            "Internal Order Block"
-            if event["kind"] == "internal"
-            else "Swing Order Block"
-        )
-
-        lines.extend([
-            f"{marker} {event['direction']} | {event['symbol']}",
-            f"نوع باکس: {box_kind} | رنگ: {box_color}",
-            f"محدوده باکس: {event['low']:.10g} تا {event['high']:.10g}",
-            f"قیمت بسته‌شدن کندل: {event['close']:.10g}",
-            f"زمان تشکیل باکس: {_format_utc(event['creation_time'])}",
-            f"زمان کندل شکست: {_format_utc(event['candle_time'])}",
-            "━━━━━━━━━━━━━━━━━━",
-        ])
-
-    return "\n".join(lines).strip()
+        event["change24h"] = ticker_changes.get(event["symbol"])
+    with ThreadPoolExecutor(
+        max_workers=SMC_SCAN_WORKERS,
+        thread_name_prefix="scanner1-smc-change",
+    ) as executor:
+        futures = {
+            executor.submit(one_hour_change, event["symbol"]): event
+            for event in events
+        }
+        for future in as_completed(futures):
+            futures[future]["change1h"] = future.result()
 
 
 def run_smc_breakout_engine(
@@ -709,15 +794,12 @@ def run_smc_breakout_engine(
     state_lock,
 ) -> None:
     """
-    BTC is the sole SMC alert trigger.
-
-    First scan BTC only. If BTC has no fresh first-close breakout, do not
-    scan altcoins and do not send a report. Once BTC triggers, scan the
-    remaining tradeable Futures symbols and include any simultaneous fresh
-    SMC breakouts in the same report. Altcoin events never authorize a report.
-
-    The shared 60-minute cooldown belongs to BTC only and starts after
-    successful Telegram delivery.
+    BTC is the sole SMC alert trigger and must break on the latest closed 15m
+    candle. Once triggered, every other tradeable perpetual is checked for a
+    first post-creation breakout in any of its latest three closed 15m candles.
+    Only events matching BTC direction enter the unbounded daily-change-sorted
+    list. BTC plus the first five listed altcoins receive charts.
+    The 60-minute cooldown belongs to BTC only.
     """
     now_ms = int(time.time() * 1000)
     smc_state = state.setdefault("smc", {})
@@ -774,7 +856,12 @@ def run_smc_breakout_engine(
             thread_name_prefix="scanner1-smc",
         ) as executor:
             futures = {
-                executor.submit(_scan_symbol, symbol): symbol
+                executor.submit(
+                    _scan_symbol,
+                    symbol,
+                    btc_event["direction"],
+                    3,
+                ): symbol
                 for symbol in altcoin_symbols
             }
 
@@ -783,8 +870,8 @@ def run_smc_breakout_engine(
                 try:
                     event = future.result()
                     if event:
-                        # Altcoin breakouts enrich the BTC-authorized report;
-                        # they never trigger a report or receive trigger cooldown.
+                        # Only same-direction breakouts in the latest three
+                        # closed candles enrich the BTC-authorized report.
                         events.append(event)
                 except Exception as exc:
                     failures += 1
@@ -794,26 +881,32 @@ def run_smc_breakout_engine(
                         exc,
                     )
 
-    LOG.info(
-        "SMC post-BTC scan completed: BTC trigger confirmed; "
-        "%d/%d altcoins checked; %d errors; %d additional breakouts",
-        len(altcoin_symbols) - failures,
-        len(altcoin_symbols),
-        failures,
-        len(events) - 1,
-    )
+    altcoin_events = events[1:]
+    _attach_market_changes(events)
 
-    events.sort(
+    # Daily change descending; missing values are placed last.
+    altcoin_events.sort(
         key=lambda item: (
-            0 if item["symbol"] == BTC_SYMBOL else 1,
-            item["direction"],
+            item.get("change24h") is None,
+            -(item.get("change24h") or 0.0),
             item["symbol"],
         )
     )
 
-    # Render one common price + valid SMC boxes + visual-only 1h Impulse
-    # chart for BTC and every altcoin breakout included in the report.
-    for event in events:
+    LOG.info(
+        "SMC post-BTC scan completed: BTC trigger confirmed; "
+        "%d/%d altcoins checked; %d errors; %d same-direction breakouts "
+        "within the latest three closed candles",
+        len(altcoin_symbols) - failures,
+        len(altcoin_symbols),
+        failures,
+        len(altcoin_events),
+    )
+
+    # BTC always receives a chart. Only the first five altcoins in the
+    # daily-change-sorted list receive charts; the text list is unbounded.
+    chart_events = [btc_event, *altcoin_events[:5]]
+    for event in chart_events:
         chart_candles = event.pop("_chart_candles", [])
         chart_boxes = event.pop("_chart_boxes", [])
         try:
@@ -837,23 +930,19 @@ def run_smc_breakout_engine(
             )
             event["chart_path"] = None
 
-    message = _build_alert_message(events)
-    message += (
-        "\n\nمحرک ارسال گزارش: شکست معتبر باکس SMC بیت‌کوین"
-        "\nاسکن سایر ارزها فقط پس از تأیید رویداد BTC انجام شده است."
-    )
+    message = _build_alert_message(btc_event, altcoin_events)
 
     image_items = [
         {
             "symbol": event["symbol"],
-            "path": event["chart_path"],
+            "path": event.get("chart_path"),
             "caption": (
                 f"{'🟢' if event['direction'] == 'BUY' else '🔴'} "
                 f"{event['direction']} | {event['symbol']} | "
                 "SMC OB | 15m | 50 candles + Impulse MACD 1h"
             ),
         }
-        for event in events
+        for event in chart_events
         if event.get("chart_path") and os.path.isfile(event["chart_path"])
     ]
 
@@ -888,7 +977,7 @@ def run_smc_breakout_engine(
         save_state(state)
 
     LOG.info(
-        "BTC-authorized SMC report delivered with %d total breakout events; "
-        "BTC 60-minute cooldown started",
-        len(events),
+        "BTC-authorized SMC report delivered with %d same-direction altcoin "
+        "events in the latest three closed candles; BTC 60-minute cooldown started",
+        len(altcoin_events),
     )
