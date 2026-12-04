@@ -251,3 +251,38 @@ def test_scan_symbol_rejects_breakouts_older_than_three_candles_or_wrong_directi
     candles[6] = candle(6, 95.0)
     candles[8] = candle(8, 101.0)
     assert smc._scan_symbol("PF_ETHUSD", required_direction="SELL", lookback=3) is None
+
+
+def test_report_chart_survives_missing_impulse_data_and_short_price_history(monkeypatch):
+    import services.smc_breakout as smc
+
+    rows = [
+        {
+            "time": index * 900_000,
+            "open": 100.0,
+            "high": 102.0,
+            "low": 98.0,
+            "close": 101.0,
+            "volume": 10.0,
+        }
+        for index in range(60)
+    ]
+    monkeypatch.setattr(smc, "get_candles", lambda **kwargs: (
+        rows if kwargs["timeframe"] == "15m"
+        else (_ for _ in ()).throw(RuntimeError("1h endpoint unavailable"))
+    ))
+    monkeypatch.setattr(smc, "build_all_smc_boxes", lambda candles: [])
+    captured = {}
+
+    def fake_chart(**kwargs):
+        captured.update(kwargs)
+        return "/tmp/report-chart.png"
+
+    monkeypatch.setattr(smc, "_create_smc_50_candle_chart", fake_chart)
+
+    result = smc.create_report_chart("PF_XBTUSD", "BUY")
+
+    assert result == "/tmp/report-chart.png"
+    assert len(captured["candles"]) == 60
+    assert captured["boxes"] == []
+    assert captured["impulse_candles"] is None
