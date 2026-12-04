@@ -392,6 +392,51 @@ def calculate_impulse_macd(
     return md, signal_line, histogram
 
 
+
+def get_impulse_macd_valid_positions(
+    md: Sequence[float],
+    signal_line: Sequence[float],
+) -> list[tuple[int, str]]:
+    """
+    Return directional candles for the official Impulse MACD state.
+
+    Neutral MD candles (MD == 0) and equal-line candles (MD == Signal)
+    are ignored. Remaining candles are BUY when MD > Signal and SELL
+    when MD < Signal.
+    """
+    md_values = np.asarray(md, dtype=float)
+    signal_values = np.asarray(signal_line, dtype=float)
+
+    if md_values.ndim != 1 or signal_values.ndim != 1:
+        raise ValueError("Impulse MACD arrays must be one-dimensional")
+
+    if len(md_values) != len(signal_values):
+        raise ValueError("MD and Signal arrays must have equal lengths")
+
+    valid_positions = []
+
+    for index, (md_value, signal_value) in enumerate(
+        zip(md_values, signal_values)
+    ):
+        if not (
+            np.isfinite(md_value)
+            and np.isfinite(signal_value)
+        ):
+            continue
+
+        # LazyBear's own zero-MD state is the only neutral zone.
+        if md_value == 0.0 or md_value == signal_value:
+            continue
+
+        direction = (
+            "BUY" if md_value > signal_value else "SELL"
+        )
+        valid_positions.append((index, direction))
+
+    return valid_positions
+
+
+
 # ============================================================
 # IMPULSE MACD CROSSOVER DETECTION
 # ============================================================
@@ -403,23 +448,11 @@ def detect_impulse_macd_crossover(
     length_signal: int = 9,
 ) -> Optional[MACDResult]:
     """
-    Detect ONLY a new Impulse MACD crossover.
+    Detect a change between the latest two valid Impulse MACD candles.
 
-    Latest two CLOSED candles are evaluated.
-
-    BUY:
-        Previous MD < Previous Signal
-        Current MD > Current Signal
-
-    SELL:
-        Previous MD > Previous Signal
-        Current MD < Current Signal
-
-    No position-only signal.
-
-    No report without a new crossover.
-
-    Zero MD alone does not invalidate a real crossover.
+    LazyBear-neutral candles (MD == 0) and equal-line candles (MD == Signal)
+    are skipped. The latest two remaining closed candles are compared.
+    A report is returned only when their directions are opposite.
     """
 
     timestamps = np.asarray(candle_timestamps)
@@ -465,14 +498,29 @@ def detect_impulse_macd_crossover(
         length_signal=length_signal,
     )
 
-    current_md = float(md[-1])
-    current_signal = float(signal_line[-1])
+    valid_positions = get_impulse_macd_valid_positions(
+        md,
+        signal_line,
+    )
 
-    previous_md = float(md[-2])
-    previous_signal = float(signal_line[-2])
+    # Compare the latest two valid candles, skipping LazyBear-neutral
+    # (MD == 0) and equal-line candles. This covers both a direct cross
+    # and a direction change separated by one or more ignored candles.
+    if len(valid_positions) < 2:
+        return None
 
-    current_histogram = float(histogram[-1])
-    previous_histogram = float(histogram[-2])
+    previous_index, previous_direction = valid_positions[-2]
+    current_index, current_direction = valid_positions[-1]
+
+    if previous_direction == current_direction:
+        return None
+
+    previous_md = float(md[previous_index])
+    previous_signal = float(signal_line[previous_index])
+    current_md = float(md[current_index])
+    current_signal = float(signal_line[current_index])
+    previous_histogram = float(histogram[previous_index])
+    current_histogram = float(histogram[current_index])
 
     values = (
         current_md,
@@ -486,37 +534,6 @@ def detect_impulse_macd_crossover(
     if not all(np.isfinite(value) for value in values):
         return None
 
-    # Neutral MD is not a directional Impulse state and cannot trigger.
-    if previous_md == 0.0 or current_md == 0.0:
-        return None
-
-    previous_difference = (
-        previous_md - previous_signal
-    )
-
-    current_difference = (
-        current_md - current_signal
-    )
-
-    direction = None
-
-    # Strict crossing: negative to positive.
-    if (
-        previous_difference < 0.0
-        and current_difference > 0.0
-    ):
-        direction = "BUY"
-
-    # Strict crossing: positive to negative.
-    elif (
-        previous_difference > 0.0
-        and current_difference < 0.0
-    ):
-        direction = "SELL"
-
-    if direction is None:
-        return None
-
     return MACDResult(
         macd=current_md,
         signal=current_signal,
@@ -524,6 +541,6 @@ def detect_impulse_macd_crossover(
         previous_macd=previous_md,
         previous_signal=previous_signal,
         previous_histogram=previous_histogram,
-        candle_timestamp=int(timestamps[-1]),
-        direction=direction,
+        candle_timestamp=int(timestamps[current_index]),
+        direction=current_direction,
     )
