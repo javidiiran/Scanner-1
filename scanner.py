@@ -731,7 +731,7 @@ def send_manual_status_report() -> None:
         elif confirmed_direction == "SELL":
             btc_headline = "🔴 BTC SELL"
         else:
-            btc_headline = "⚪ BTC NO SIGNAL (عدم هم‌جهتی چهار تایم‌فریم)"
+            btc_headline = "⚪ BTC | عدم هم‌جهتی"
 
         one_hour_text = (
             f"{btc_one_hour_change:+.2f}%"
