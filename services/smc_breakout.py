@@ -580,7 +580,38 @@ def create_report_chart(
     latest 50 closed 15m price candles with valid SMC boxes above,
     and visual-only 1h Impulse MACD in the lower panel.
     """
-    candles = _fetch_closed_15m_candles(symbol)
+    # Report images need enough recent history to calculate the SMC
+    # ATR/structure, but do not need the scanner's full 5,000-candle
+    # detection window. Keep this chart-only fetch bounded and independent
+    # from the live breakout scanner's data path.
+    rows = get_candles(
+        symbol=symbol,
+        timeframe=TF,
+        limit=max(MIN_CANDLES + 20, 300),
+        closed_only=True,
+    )
+    candles = [
+        Candle(
+            time=int(row["time"]),
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+            volume=float(row.get("volume", 0.0) or 0.0),
+        )
+        for row in rows
+    ]
+    if len(candles) < MIN_CANDLES:
+        raise RuntimeError(
+            f"{symbol}: insufficient closed 15m candles for report chart "
+            f"({len(candles)})"
+        )
+    for previous, current in zip(candles, candles[1:]):
+        if current.time - previous.time != INTERVAL_MS:
+            raise RuntimeError(
+                f"{symbol}: 15m candle gap in report chart history"
+            )
+
     boxes = build_all_smc_boxes(candles)
     impulse_candles = get_candles(
         symbol=symbol,
