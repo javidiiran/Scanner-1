@@ -33,4 +33,4 @@ jobs:
       - name: Run unit and regression tests
         run: pytest -q
       - name: Smoke test live Kraken data and chart generation
-        run: python scripts/smoke_test_live.py
+        run: PYTHONPATH=. python scripts/smoke_test_live.py
