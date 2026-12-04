@@ -5,6 +5,9 @@ import pytest
 
 from indicators.technical_ratings import (
     calculate_technical_ratings,
+    calculate_dmi,
+    calculate_rsi,
+    calculate_ultimate_oscillator,
     safe_divide,
 )
 
@@ -59,3 +62,39 @@ def test_rating_threshold_boundaries():
     assert classify_rating(-0.10001) == "SELL"
     assert classify_rating(-0.5) == "SELL"
     assert classify_rating(-0.50001) == "STRONG_SELL"
+
+
+def test_rsi_uses_fourteen_real_price_changes_not_a_synthetic_zero():
+    close = np.arange(100.0, 116.0)
+    rsi = calculate_rsi(close, 14)
+    assert math.isnan(rsi[13])
+    assert rsi[14] == pytest.approx(100.0)
+
+
+def test_rsi_flat_market_is_neutral():
+    rsi = calculate_rsi(np.full(40, 100.0), 14)
+    assert rsi[-1] == pytest.approx(50.0)
+
+
+def test_dmi_and_adx_are_seeded_after_valid_directional_history():
+    rising = np.arange(100.0, 180.0)
+    high = rising + 1.0
+    low = rising - 1.0
+    plus_di, minus_di, adx = calculate_dmi(high, low, rising, 14)
+    assert plus_di[-1] > minus_di[-1]
+    assert adx[-1] > 20.0
+
+    falling = rising[::-1]
+    high = falling + 1.0
+    low = falling - 1.0
+    plus_di, minus_di, adx = calculate_dmi(high, low, falling, 14)
+    assert minus_di[-1] > plus_di[-1]
+    assert adx[-1] > 20.0
+
+
+def test_ultimate_oscillator_extremes_are_contrarian():
+    rising = np.arange(100.0, 180.0)
+    high = rising + 1.0
+    low = rising - 1.0
+    uo = calculate_ultimate_oscillator(high, low, rising)
+    assert uo[-1] > 70.0
