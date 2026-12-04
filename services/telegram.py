@@ -393,6 +393,32 @@ def send_ordered_images(
 # Report helpers
 # ============================================================
 
+def send_manual_status_button() -> dict:
+    """
+    Publish the always-current manual-status button as the final chat item.
+
+    A separate message is required because Telegram media groups do not
+    support attaching an inline keyboard to the whole group.
+    """
+    reply_markup = {
+        "inline_keyboard": [[{
+            "text": "📊 گزارش لحظه‌ای دو موتور",
+            "callback_data": "scanner1_current_status",
+        }]]
+    }
+    return _post(
+        "sendMessage",
+        data={
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": "برای اسکن مجدد و دریافت گزارش لحظه‌ای هر دو موتور، دکمه زیر را بزنید:",
+            "reply_markup": __import__("json").dumps(
+                reply_markup, ensure_ascii=False
+            ),
+            "disable_web_page_preview": "true",
+        },
+    )
+
+
 def send_signal_report(
     direction: str,
     message: str,
@@ -423,6 +449,16 @@ def send_signal_report(
 
     if images:
         send_ordered_images(images)
+
+    # Keep the manual live-status action as the newest chat item,
+    # after every text and image belonging to this automated report.
+    try:
+        send_manual_status_button()
+    except Exception:
+        logger.exception(
+            "Could not append the manual status button after %s report",
+            direction,
+        )
 
     logger.info(
         "%s report delivery completed",
