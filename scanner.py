@@ -1106,8 +1106,6 @@ def _run_engine_loop(
     Each worker is single-threaded, so it never overlaps itself.
     """
     while RUNNING and time.monotonic() < deadline:
-        cycle_start = time.monotonic()
-
         _run_engine_safely(
             engine_name,
             engine_function,
