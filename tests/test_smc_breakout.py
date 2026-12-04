@@ -152,8 +152,8 @@ def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkey
         "_chart_boxes": [],
     }
 
-    def scan_symbol(symbol):
-        scanned.append(symbol)
+    def scan_symbol(symbol, required_direction=None, lookback=1):
+        scanned.append((symbol, required_direction, lookback))
         return btc_event if symbol == smc.BTC_SYMBOL else None
 
     monkeypatch.setattr(smc, "_scan_symbol", scan_symbol)
@@ -163,6 +163,7 @@ def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkey
         lambda: [smc.BTC_SYMBOL, "PF_ETHUSD"],
     )
     monkeypatch.setattr(smc, "get_candles", lambda **kwargs: [])
+    monkeypatch.setattr(smc, "get_all_tickers", lambda: [])
     monkeypatch.setattr(smc, "_create_smc_50_candle_chart", lambda **kwargs: None)
     monkeypatch.setattr(smc, "send_message", sent_messages.append)
 
@@ -179,10 +180,74 @@ def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkey
         state_lock=threading.Lock(),
     )
 
-    assert scanned[0] == smc.BTC_SYMBOL
-    assert "PF_ETHUSD" in scanned
+    assert scanned[0] == (smc.BTC_SYMBOL, None, 1)
+    assert ("PF_ETHUSD", "BUY", 3) in scanned
     assert len(sent_messages) == 1
     assert smc.BTC_SYMBOL in state["smc"]["cooldown_until"]
     assert "PF_ETHUSD" not in state["smc"]["cooldown_until"]
     assert state["smc"]["last_alerted_event"][smc.BTC_SYMBOL] == "btc-breakout-1"
     assert saved_states
+
+
+
+def test_scan_symbol_accepts_same_direction_first_breakout_in_any_of_last_three_closed_candles(monkeypatch):
+    import services.smc_breakout as smc
+
+    candles = [
+        candle(0, 95.0),
+        candle(1, 95.0),
+        candle(2, 95.0),
+        candle(3, 95.0),
+        candle(4, 95.0),
+        candle(5, 95.0),   # Box created.
+        candle(6, 95.0),
+        candle(7, 95.0),
+        candle(8, 101.0),  # First breakout: two candles before latest.
+        candle(9, 99.0),
+    ]
+    bullish = OrderBlock(
+        bar_high=100.0,
+        bar_low=90.0,
+        bias=1,
+        source_index=4,
+        created_index=5,
+    )
+    monkeypatch.setattr(smc, "_fetch_closed_15m_candles", lambda symbol: candles)
+    monkeypatch.setattr(smc, "build_all_smc_boxes", lambda rows: [("swing", bullish)])
+
+    event = smc._scan_symbol("PF_ETHUSD", required_direction="BUY", lookback=3)
+    assert event is not None
+    assert event["direction"] == "BUY"
+    assert event["candle_time"] == candles[8].time
+
+
+def test_scan_symbol_rejects_breakouts_older_than_three_candles_or_wrong_direction(monkeypatch):
+    import services.smc_breakout as smc
+
+    candles = [
+        candle(0, 95.0),
+        candle(1, 95.0),
+        candle(2, 95.0),
+        candle(3, 95.0),
+        candle(4, 95.0),
+        candle(5, 95.0),   # Box created.
+        candle(6, 101.0),  # First breakout is too old.
+        candle(7, 99.0),
+        candle(8, 99.0),
+        candle(9, 99.0),
+    ]
+    bullish = OrderBlock(
+        bar_high=100.0,
+        bar_low=90.0,
+        bias=1,
+        source_index=4,
+        created_index=5,
+    )
+    monkeypatch.setattr(smc, "_fetch_closed_15m_candles", lambda symbol: candles)
+    monkeypatch.setattr(smc, "build_all_smc_boxes", lambda rows: [("swing", bullish)])
+
+    assert smc._scan_symbol("PF_ETHUSD", required_direction="BUY", lookback=3) is None
+
+    candles[6] = candle(6, 95.0)
+    candles[8] = candle(8, 101.0)
+    assert smc._scan_symbol("PF_ETHUSD", required_direction="SELL", lookback=3) is None
