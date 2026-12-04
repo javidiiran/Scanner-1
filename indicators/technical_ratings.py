@@ -1,5 +1,5 @@
 """
-Scanner 1 - TradingView-style Technical Ratings
+Scanner 1 - Internal Technical Ratings engine (Scanner 7.95 model)
 
 26 components:
     15 Moving Average votes
@@ -14,8 +14,8 @@ Output:
     Overall rating
     Recommendation category
 
-The indicator conditions and thresholds follow TradingView's
-published Technical Ratings documentation.
+The scanner computes all 26 components locally from closed Kraken Futures OHLCV candles.
+No TradingView endpoint or external ratings feed is used.
 """
 
 from typing import Dict, Sequence
