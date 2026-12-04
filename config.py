@@ -28,18 +28,6 @@ SCAN_INTERVAL_SECONDS = int(
 )
 
 # =========================
-# MACD engine
-# =========================
-
-MACD_TIMEFRAME = "1h"
-MACD_FAST = 12
-MACD_SLOW = 26
-MACD_SIGNAL = 9
-
-MACD_CHART_CANDLES = 50
-MACD_REPORT_SYMBOL_COUNT = 10
-
-# =========================
 # Technical Ratings engine
 # =========================
 
