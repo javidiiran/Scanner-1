@@ -235,6 +235,43 @@ def validate_required_symbols() -> dict:
 
 
 # ============================================================
+# All currently tradeable Kraken Futures contracts
+# ============================================================
+
+def get_all_tradeable_symbols() -> List[str]:
+    """
+    Return every tradeable, non-suspended Kraken Futures contract,
+    including perpetual and dated futures, matching Scanner 10.3 scope.
+    """
+    data = _get_json(
+        f"{KRAKEN_FUTURES_BASE}/instruments"
+    )
+
+    instruments = data.get("instruments")
+    if not isinstance(instruments, list):
+        raise RuntimeError(
+            "Kraken instruments response does not contain instruments"
+        )
+
+    symbols = []
+    for instrument in instruments:
+        symbol = str(
+            instrument.get("symbol", "")
+        ).upper()
+
+        if not symbol:
+            continue
+        if instrument.get("tradeable") is False:
+            continue
+        if instrument.get("suspended") is True:
+            continue
+
+        symbols.append(symbol)
+
+    return sorted(set(symbols))
+
+
+# ============================================================
 # Candle data
 # ============================================================
 
