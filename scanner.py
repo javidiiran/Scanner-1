@@ -710,6 +710,26 @@ def _get_impulse_macd_current_status() -> str:
         if last_valid_index is not None else None
     )
 
+    # Find the most recent confirmed direction change across all closed
+    # valid candles, skipping neutral/equal-line candles.
+    last_crossover = None
+    for previous, current in zip(valid_positions, valid_positions[1:]):
+        if previous[1] != current[1]:
+            last_crossover = (previous, current)
+
+    if last_crossover is not None:
+        previous_position, current_position = last_crossover
+        crossover_direction = current_position[1]
+        crossover_previous_time = candles[previous_position[0]].get("time")
+        crossover_time = candles[current_position[0]].get("time")
+        crossover_text = (
+            f"{crossover_direction} | "
+            f"از {previous_position[1]} در {crossover_previous_time} "
+            f"به {crossover_direction} در {crossover_time}"
+        )
+    else:
+        crossover_text = "هنوز تقاطع تغییر جهت معتبر ثبت نشده است"
+
     current_time = candles[-1].get("time")
 
     return "\n".join([
@@ -718,9 +738,10 @@ def _get_impulse_macd_current_status() -> str:
         f"Signal: {current_signal:.8f}" if current_signal is not None else "Signal: unavailable",
         f"Histogram: {current_histogram:.8f}" if current_histogram is not None else "Histogram: unavailable",
         f"زمان آخرین کندل بسته‌شده: {current_time}",
-        f"آخرین جهت معتبر غیرخنثی: {last_valid_direction or 'هنوز وجود ندارد'}",
-        f"زمان آخرین جهت معتبر: {last_valid_time or '—'}",
-        "نکته: وضعیت Impulse صرفاً اطلاعاتی است و در شرط ارسال گزارش دخالت ندارد.",
+        f"آخرین سیگنال معتبر: {last_valid_direction or 'هنوز وجود ندارد'}",
+        f"زمان آخرین سیگنال: {last_valid_time or '—'}",
+        f"آخرین تقاطع معتبر: {crossover_text}",
+        "این گزارش فقط پس از گزارش Technical Ratings ارسال می‌شود؛ Impulse به‌تنهایی محرک گزارش نیست.",
     ])
 
 
