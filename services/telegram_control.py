@@ -38,10 +38,10 @@ def _post(method, payload):
 def _send_control_button():
     _post("sendMessage", {
         "chat_id": TELEGRAM_CHAT_ID,
-        "text": "🎛 کنترل Scanner 1\nبرای دریافت وضعیت فعلی هر دو موتور، دکمه زیر را بزنید. این درخواست هیچ سیگنال یا وضعیت خودکاری را تغییر نمی‌دهد.",
+        "text": "🎛 کنترل Scanner 1\nبرای دریافت وضعیت فعلی BTC و نمادها بر اساس Technical Ratings، دکمه زیر را بزنید. این درخواست هیچ سیگنال یا وضعیت خودکاری را تغییر نمی‌دهد.",
         "reply_markup": {
             "inline_keyboard": [[{
-                "text": "📊 گزارش لحظه‌ای دو موتور",
+                "text": "📊 گزارش دستی Technical Ratings",
                 "callback_data": CALLBACK_DATA,
             }]]
         },
