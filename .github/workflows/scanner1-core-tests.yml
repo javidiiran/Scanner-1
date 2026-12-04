@@ -32,5 +32,5 @@ jobs:
         run: python -m compileall -q .
       - name: Run unit and regression tests
         run: pytest -q
-      - name: Smoke test live Kraken data and chart generation
+      - name: Smoke test live Kraken Technical Ratings data
         run: PYTHONPATH=. python scripts/smoke_test_live.py
