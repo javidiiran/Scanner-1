@@ -3,6 +3,11 @@ import math
 import numpy as np
 import pytest
 
+from config import (
+    RATINGS_DISPLAY_TIMEFRAMES,
+    RATINGS_TRIGGER_TIMEFRAMES,
+)
+
 from indicators.technical_ratings import (
     calculate_technical_ratings,
     calculate_dmi,
@@ -98,3 +103,20 @@ def test_ultimate_oscillator_extremes_are_contrarian():
     low = rising - 0.1
     uo = calculate_ultimate_oscillator(high, low, rising)
     assert uo[-1] > 70.0
+
+
+
+def test_only_5m_15m_30m_gate_technical_ratings_reports():
+    assert RATINGS_TRIGGER_TIMEFRAMES == ["5m", "15m", "30m"]
+    assert all(
+        timeframe in RATINGS_DISPLAY_TIMEFRAMES
+        for timeframe in RATINGS_TRIGGER_TIMEFRAMES
+    )
+    # Higher timeframes remain available for display, not confirmation.
+    assert "1h" in RATINGS_DISPLAY_TIMEFRAMES
+    assert "4h" in RATINGS_DISPLAY_TIMEFRAMES
+    assert "1d" in RATINGS_DISPLAY_TIMEFRAMES
+    assert not any(
+        timeframe in RATINGS_TRIGGER_TIMEFRAMES
+        for timeframe in ("1h", "4h", "1d")
+    )
