@@ -1,9 +1,5 @@
 
-"""Scanner 1 - Standard MACD indicator utilities.
-
-This module contains only the conventional MACD calculation and
-crossover detector. Impulse MACD is not part of Scanner 1.
-"""
+"""Scanner 1 - Standard MACD calculation and crossover utilities."""
 
 from dataclasses import dataclass
 from typing import Optional, Sequence
