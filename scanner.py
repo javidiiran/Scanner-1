@@ -20,7 +20,6 @@ import time
 import threading
 
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
 from config import (
