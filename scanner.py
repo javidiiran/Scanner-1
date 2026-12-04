@@ -65,6 +65,7 @@ from indicators.technical_ratings import (
 from indicators.macd import (
     calculate_impulse_macd as _calculate_impulse_macd_core,
     detect_impulse_macd_crossover,
+    get_impulse_macd_valid_positions,
 )
 
 from services.market_data import (
@@ -380,8 +381,9 @@ def _create_impulse_macd_chart(
     - Calculate MD/Signal once over the complete supplied closed-candle
       history (warm-up included).
     - Only then crop the visible chart window.
-    - The plotted crossing markers use the exact same strict crossover
-      and non-neutral MD rules as indicators.macd.detect_impulse_macd_crossover.
+    - MD remains exactly zero wherever the official LazyBear formula is neutral.
+    - Transition markers use the same latest-valid-candle state rules as the
+      signal detector: MD == 0 and MD == Signal candles are skipped.
     """
     import matplotlib
 
@@ -435,33 +437,33 @@ def _create_impulse_macd_chart(
             linewidth=1.6,
         )
 
-        # Match the signal engine exactly: strict cross, closed bars,
-        # and both MD values must be non-neutral.
-        for index in range(max(1, start), len(candles)):
-            values = (
-                md[index - 1],
-                md[index],
-                signal_line[index - 1],
-                signal_line[index],
-            )
-            if not all(np.isfinite(value) for value in values):
+        # Use the same valid-candle classification as the signal engine.
+        # MD == 0 (LazyBear neutral) and MD == Signal are skipped.
+        valid_positions = get_impulse_macd_valid_positions(
+            md,
+            signal_line,
+        )
+
+        for previous_position, current_position in zip(
+            valid_positions,
+            valid_positions[1:],
+        ):
+            previous_index, previous_direction = previous_position
+            index, current_direction = current_position
+
+            if index < start or previous_direction == current_direction:
                 continue
 
-            previous_md, current_md, previous_signal, current_signal = values
-            if previous_md == 0.0 or current_md == 0.0:
-                continue
+            current_md = float(md[index])
 
-            previous_diff = previous_md - previous_signal
-            current_diff = current_md - current_signal
-
-            if previous_diff < 0.0 and current_diff > 0.0:
+            if current_direction == "BUY":
                 ax.scatter(index, current_md, marker="^", s=85, color="green", zorder=5)
                 ax.annotate(
                     "BUY", (index, current_md), xytext=(0, 10),
                     textcoords="offset points", ha="center",
                     fontsize=8, color="green", fontweight="bold",
                 )
-            elif previous_diff > 0.0 and current_diff < 0.0:
+            else:
                 ax.scatter(index, current_md, marker="v", s=85, color="red", zorder=5)
                 ax.annotate(
                     "SELL", (index, current_md), xytext=(0, -15),
