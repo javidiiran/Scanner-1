@@ -34,6 +34,7 @@ from config import (
 )
 
 from indicators.technical_ratings import (
+    calculate_rsi,
     calculate_technical_ratings,
     get_direction,
 )
@@ -527,9 +528,7 @@ def _create_impulse_macd_chart(
                 )
 
         ax.axhline(0, linewidth=0.8, alpha=0.6)
-        ax.set_title(
-            f"{symbol} | Impulse MACD | 1h | Direction: {direction}"
-        )
+        ax.set_title(f"{symbol} | Impulse MACD | 1h")
         ax.set_xlabel("Closed candle index (full-history index)")
         ax.set_ylabel("Impulse MACD value")
         ax.grid(True, alpha=0.25)
@@ -546,6 +545,79 @@ def _create_impulse_macd_chart(
 
     finally:
         plt.close(fig)
+
+
+
+def _create_btc_rsi_chart(candles: List[dict], limit: int = 100, period: int = 14) -> str:
+    """Render BTC RSI(14) from closed one-hour candles."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    if len(candles) < period + 1:
+        raise ValueError("Insufficient closed 1h candles for BTC RSI chart")
+    closes = np.asarray([float(candle["close"]) for candle in candles], dtype=float)
+    rsi_values = calculate_rsi(closes, period=period)
+    start = max(0, len(candles) - limit)
+    visible = rsi_values[start:]
+    x_values = np.arange(start, len(candles))
+    if not np.any(np.isfinite(visible)):
+        raise ValueError("BTC RSI values unavailable")
+
+    fig, ax = plt.subplots(figsize=(12, 5), dpi=130)
+    try:
+        ax.plot(x_values, visible, label=f"RSI ({period})", linewidth=1.8)
+        ax.axhline(70, linestyle="--", linewidth=1.0, alpha=0.75, label="Overbought 70")
+        ax.axhline(30, linestyle="--", linewidth=1.0, alpha=0.75, label="Oversold 30")
+        ax.axhline(50, linestyle=":", linewidth=0.8, alpha=0.6)
+        ax.set_ylim(0, 100)
+        ax.set_title(f"{BTC_SYMBOL} | RSI ({period}) | 1h")
+        ax.set_xlabel("Closed 1h candle index")
+        ax.set_ylabel("RSI")
+        ax.grid(True, alpha=0.25)
+        ax.legend(loc="best")
+        fig.tight_layout()
+        descriptor, path = tempfile.mkstemp(prefix="scanner1_btc_rsi_1h_", suffix=".png")
+        os.close(descriptor)
+        fig.savefig(path, format="png", bbox_inches="tight")
+        return path
+    finally:
+        plt.close(fig)
+
+
+def _create_btc_technical_images() -> List[dict]:
+    """Build only the two BTC 1h images attached to Technical Ratings reports."""
+    try:
+        candles = get_candles(
+            symbol=BTC_SYMBOL,
+            timeframe="1h",
+            limit=300,
+            closed_only=True,
+        )
+    except Exception:
+        logger.exception("Could not retrieve BTC closed 1h candles for report images")
+        return []
+
+    images = []
+    builders = [
+        ("Impulse MACD", lambda: _create_impulse_macd_chart(
+            symbol=BTC_SYMBOL, candles=candles, direction="VISUAL ONLY", limit=100
+        )),
+        ("RSI", lambda: _create_btc_rsi_chart(
+            candles=candles, limit=100, period=14
+        )),
+    ]
+    for label, builder in builders:
+        try:
+            images.append({
+                "symbol": BTC_SYMBOL,
+                "path": builder(),
+                "caption": f"BTC | {label} | 1h",
+            })
+        except Exception:
+            logger.exception("Could not create BTC 1h %s report image", label)
+    return images
 
 
 def _create_impulse_macd_report_charts(
@@ -938,10 +1010,22 @@ def run_ratings_engine(state: dict) -> None:
         + f"\n\nزمان گزارش: {_utc_time()}"
     )
 
-    # Send only the Technical Ratings reversal report.
-    send_message(message)
+    # Attach only the two BTC 1h visual indicators; Impulse is not a text signal.
+    technical_images = _create_btc_technical_images()
+    try:
+        send_message(message)
+        if technical_images:
+            send_ordered_images(technical_images)
+    finally:
+        for item in technical_images:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning("Could not remove temporary BTC report chart: %s", path)
 
-    # Update the Technical Ratings state after its report is delivered.
+    # Update the Technical Ratings state only after text and images are delivered.
     state["ratings"]["last_reported_direction"] = (
         direction
     )
@@ -977,107 +1061,8 @@ def send_manual_status_report() -> None:
     report_sections = []
     image_items = []
 
-    # Manual-only visual section: BTC + XAUT + 10 directional movers.
-    # This does not run the Impulse signal engine or alter any signal state.
-    try:
-        btc_candles = get_candles(
-            symbol=BTC_SYMBOL,
-            timeframe="1h",
-            limit=300,
-            closed_only=True,
-        )
-        md, signal_line, histogram = _calculate_impulse_macd_core(
-            highs=[float(candle["high"]) for candle in btc_candles],
-            lows=[float(candle["low"]) for candle in btc_candles],
-            closes=[float(candle["close"]) for candle in btc_candles],
-            length_ma=34,
-            length_signal=9,
-        )
-        current_md = _safe_float(md[-1]) if len(md) else None
-        current_signal = _safe_float(signal_line[-1]) if len(signal_line) else None
-        current_histogram = _safe_float(histogram[-1]) if len(histogram) else None
-
-        if current_md is None or current_signal is None:
-            current_direction = "UNAVAILABLE"
-        elif current_md == 0.0 or current_md == current_signal:
-            current_direction = "NEUTRAL"
-        else:
-            current_direction = "BUY" if current_md > current_signal else "SELL"
-
-        valid_positions = get_impulse_macd_valid_positions(md, signal_line)
-        last_valid_direction = valid_positions[-1][1] if valid_positions else None
-        last_valid_index = valid_positions[-1][0] if valid_positions else None
-        candle_time = btc_candles[-1].get("time")
-        last_valid_time = (
-            btc_candles[last_valid_index].get("time")
-            if last_valid_index is not None else None
-        )
-
-        report_sections.extend([
-            "━━━━━━━━━━━━━━━━━━",
-            "1️⃣ BTC IMPULSE MACD | 1h",
-            f"وضعیت کندل بسته‌شده فعلی: {current_direction}",
-            f"MD: {current_md:.8f}" if current_md is not None else "MD: unavailable",
-            f"Signal: {current_signal:.8f}" if current_signal is not None else "Signal: unavailable",
-            f"Histogram: {current_histogram:.8f}" if current_histogram is not None else "Histogram: unavailable",
-            f"زمان کندل بسته‌شده: {candle_time}",
-            f"آخرین جهت معتبر غیرخنثی: {last_valid_direction or 'هنوز وجود ندارد'}",
-            f"زمان آخرین جهت معتبر: {last_valid_time or '—'}",
-        ])
-
-        ranking_direction = (
-            current_direction if current_direction in ("BUY", "SELL")
-            else last_valid_direction if last_valid_direction in ("BUY", "SELL")
-            else "BUY"
-        )
-        ticker_map_for_charts = get_ticker_map()
-        xaut_available_for_charts = XAUT_SYMBOL in ticker_map_for_charts
-        ranked_count = 10 if xaut_available_for_charts else 11
-        ranked_for_charts = get_top_directional_symbols(
-            ranking_direction,
-            count=ranked_count + 2,
-        )
-        ranked_symbols_for_charts = [
-            item["symbol"] for item in ranked_for_charts
-            if item.get("symbol") and item["symbol"] not in (BTC_SYMBOL, XAUT_SYMBOL)
-        ][:ranked_count]
-
-        chart_symbols = [BTC_SYMBOL]
-        if xaut_available_for_charts:
-            chart_symbols.append(XAUT_SYMBOL)
-        chart_symbols.extend(ranked_symbols_for_charts)
-
-        if len(chart_symbols) != 12:
-            raise RuntimeError(
-                f"Expected exactly 12 manual Impulse MACD charts; got {len(chart_symbols)}"
-            )
-
-        candles_by_chart_symbol = {BTC_SYMBOL: btc_candles}
-        for chart_symbol in chart_symbols:
-            if chart_symbol == BTC_SYMBOL:
-                continue
-            candles_by_chart_symbol[chart_symbol] = get_candles(
-                symbol=chart_symbol,
-                timeframe="1h",
-                limit=300,
-                closed_only=True,
-            )
-
-        image_items = _create_impulse_macd_report_charts(
-            symbols=chart_symbols,
-            candles_by_symbol=candles_by_chart_symbol,
-            direction=current_direction,
-        )
-        report_sections.append(
-            f"نمودارهای Impulse MACD آماده‌شده: {len(image_items)} تصویر (BTC، XAUT در صورت دسترسی و نمادهای رتبه‌بندی‌شده)."
-        )
-    except Exception as exc:
-        logger.exception("Manual Impulse MACD chart calculation failed")
-        report_sections.extend([
-            "━━━━━━━━━━━━━━━━━━",
-            "1️⃣ BTC IMPULSE MACD | 1h",
-            f"وضعیت/نمودارهای Impulse MACD قابل دریافت نبود: {str(exc)[:700]}",
-        ])
+    # Attach BTC 1h Impulse MACD and RSI images only; do not announce Impulse in text.
+    image_items = _create_btc_technical_images()
 
     try:
         btc_ratings = _get_btc_ratings()
