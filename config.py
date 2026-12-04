@@ -62,7 +62,7 @@ RATINGS_DISPLAY_TIMEFRAMES = [
 
 RATINGS_REPORT_SYMBOL_COUNT = 10
 
-# TradingView rating thresholds
+# Scanner 7.95 internal Technical Ratings thresholds
 RATING_STRONG_SELL = -0.5
 RATING_SELL = -0.1
 RATING_BUY = 0.1
