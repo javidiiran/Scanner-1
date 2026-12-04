@@ -361,7 +361,10 @@ def calculate_impulse_macd(
         length_ma,
     )
 
-    md = np.zeros(len(close), dtype=float)
+    # Pine's SMMA(high/low) is na until the first complete
+    # length_ma window. Preserve that unavailable warm-up as NaN;
+    # never turn it into artificial zero-MD candles.
+    md = np.full(len(close), np.nan, dtype=float)
 
     valid_start = length_ma - 1
 
@@ -382,10 +385,12 @@ def calculate_impulse_macd(
         else:
             md[index] = 0.0
 
-    signal_line = sma(
-        md,
-        length_signal,
-    )
+    # Pine ta.sma() must accumulate only valid MD values. Its first
+    # length_signal result appears after that many valid MD candles.
+    signal_line = np.full(len(close), np.nan, dtype=float)
+    valid_md = md[valid_start:]
+    valid_signal = sma(valid_md, length_signal)
+    signal_line[valid_start:] = valid_signal
 
     histogram = md - signal_line
 
