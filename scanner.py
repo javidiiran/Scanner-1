@@ -5,7 +5,7 @@ Scanner 1 - Kraken Futures
 
 Independent engines:
 
-1. BTC 30m Impulse MACD crossover:
+1. BTC 1h Impulse MACD crossover:
    - Official LazyBear Impulse MACD.
    - lengthMA=34, lengthSignal=9.
    - Closed candles only.
@@ -51,6 +51,7 @@ from config import (
     XAUT_SYMBOL,
     SCAN_INTERVAL_SECONDS,
     MACD_REPORT_SYMBOL_COUNT,
+    MACD_TIMEFRAME,
     RATINGS_TRIGGER_TIMEFRAMES,
     RATINGS_DISPLAY_TIMEFRAMES,
     RATINGS_REPORT_SYMBOL_COUNT,
@@ -546,7 +547,7 @@ def _create_impulse_macd_chart(
 
         ax.axhline(0, linewidth=0.8, alpha=0.6)
         ax.set_title(
-            f"{symbol} | Impulse MACD | 30m | Direction: {direction}"
+            f"{symbol} | Impulse MACD | 1h | Direction: {direction}"
         )
         ax.set_xlabel("Closed candle index (full-history index)")
         ax.set_ylabel("Impulse MACD value")
@@ -602,7 +603,7 @@ def _create_impulse_macd_report_charts(
                 "caption": (
                     f"{'🟢' if direction == 'BUY' else '🔴' if direction == 'SELL' else '⚪'} "
                     f"{direction} | {symbol} | "
-                    "Impulse MACD 30m"
+                    "Impulse MACD 1h"
                 ),
             })
 
@@ -670,7 +671,7 @@ def _get_ranked_symbols(
 
 def run_macd_engine(state: dict) -> None:
     """
-    Independent BTC 30m Impulse MACD crossover engine.
+    Independent BTC 1h Impulse MACD crossover engine.
 
     Uses the official LazyBear Impulse MACD parameters:
     lengthMA=34, lengthSignal=9.
@@ -679,7 +680,7 @@ def run_macd_engine(state: dict) -> None:
     """
 
     logger.info(
-        "Impulse MACD engine: checking BTC 30m"
+        "Impulse MACD engine: checking BTC 1h"
     )
 
     candles = get_macd_candles(
@@ -765,7 +766,7 @@ def run_macd_engine(state: dict) -> None:
         # The renderer crops the visible window after calculation.
         candles_by_symbol[symbol] = get_candles(
             symbol=symbol,
-            timeframe="30m",
+            timeframe=MACD_TIMEFRAME,
             limit=300,
             closed_only=True,
         )
@@ -781,7 +782,7 @@ def run_macd_engine(state: dict) -> None:
 
         message = (
             f"{'🟢' if direction == 'BUY' else '🔴'} "
-            f"SCANNER 1 | BTC IMPULSE MACD 30m\n\n"
+            f"SCANNER 1 | BTC IMPULSE MACD 1h\n\n"
             f"BTC: {BTC_SYMBOL}\n"
             f"Direction: {direction}\n"
             f"Confirmed closed candle: "
@@ -1157,7 +1158,7 @@ def send_manual_status_report() -> None:
     ]
     image_items = []
 
-    # Engine 1 status: latest closed 30m BTC Impulse MACD + its full chart set.
+    # Engine 1 status: latest closed 1h BTC Impulse MACD + its full chart set.
     try:
         btc_candles = get_macd_candles(BTC_SYMBOL)
         md, signal_line, histogram = _calculate_impulse_macd_core(
@@ -1189,7 +1190,7 @@ def send_manual_status_report() -> None:
         )
         report_sections.extend([
             "━━━━━━━━━━━━━━━━━━",
-            "1️⃣ BTC IMPULSE MACD | 30m",
+            "1️⃣ BTC IMPULSE MACD | 1h",
             f"وضعیت کندل بسته‌شده فعلی: {current_direction}",
             f"MD: {current_md:.8f}" if current_md is not None else "MD: unavailable",
             f"Signal: {current_signal:.8f}" if current_signal is not None else "Signal: unavailable",
@@ -1238,7 +1239,7 @@ def send_manual_status_report() -> None:
             candles_by_symbol[symbol] = (
                 btc_candles if symbol == BTC_SYMBOL else
                 get_candles(
-                    symbol=symbol, timeframe="30m",
+                    symbol=symbol, timeframe=MACD_TIMEFRAME,
                     limit=300, closed_only=True,
                 )
             )
@@ -1256,7 +1257,7 @@ def send_manual_status_report() -> None:
         logger.exception("Manual Impulse MACD status calculation failed")
         report_sections.extend([
             "━━━━━━━━━━━━━━━━━━",
-            "1️⃣ BTC IMPULSE MACD | 30m",
+            "1️⃣ BTC IMPULSE MACD | 1h",
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
 
@@ -1462,7 +1463,7 @@ def run_forever() -> None:
         MAX_RUNTIME_SECONDS,
         MAX_RUNTIME_SECONDS / 60,
     )
-    logger.info("Engine 1: BTC 30m Impulse MACD")
+    logger.info("Engine 1: BTC 1h Impulse MACD")
     logger.info(
         "Engine 2: BTC Technical Ratings trigger %s",
         ", ".join(TRIGGER_TIMEFRAMES),
@@ -1483,7 +1484,7 @@ def run_forever() -> None:
             name="impulse-macd-engine",
             target=_run_engine_loop,
             args=(
-                "Impulse MACD 30m",
+                "Impulse MACD 1h",
                 run_macd_engine,
                 state,
                 deadline,
