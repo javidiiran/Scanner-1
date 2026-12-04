@@ -601,24 +601,35 @@ def create_report_chart(
         )
         for row in rows
     ]
-    if len(candles) < MIN_CANDLES:
+    # A report chart only needs 50 closed price candles. SMC boxes are
+    # calculated from whatever history Kraken returned; a short history may
+    # yield fewer/no boxes, but must not suppress the price chart itself.
+    if len(candles) < 50:
         raise RuntimeError(
-            f"{symbol}: insufficient closed 15m candles for report chart "
+            f"{symbol}: fewer than 50 closed 15m candles for report chart "
             f"({len(candles)})"
         )
-    for previous, current in zip(candles, candles[1:]):
-        if current.time - previous.time != INTERVAL_MS:
-            raise RuntimeError(
-                f"{symbol}: 15m candle gap in report chart history"
-            )
 
+    # Do not reject report-only history for gaps. Kraken can omit intervals
+    # with no trades; the available closed candles are still chartable.
     boxes = build_all_smc_boxes(candles)
-    impulse_candles = get_candles(
-        symbol=symbol,
-        timeframe="1h",
-        limit=300,
-        closed_only=True,
-    )
+
+    # Impulse MACD is a visual-only lower panel. Its data/API failure must
+    # never prevent the primary 15m price + SMC chart from being delivered.
+    impulse_candles = None
+    try:
+        impulse_candles = get_candles(
+            symbol=symbol,
+            timeframe="1h",
+            limit=300,
+            closed_only=True,
+        )
+    except Exception:
+        LOG.exception(
+            "%s: could not fetch visual-only 1h Impulse MACD candles; "
+            "creating the price/SMC chart without that panel",
+            symbol,
+        )
     return _create_smc_50_candle_chart(
         symbol=symbol,
         candles=candles,
