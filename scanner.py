@@ -1276,8 +1276,8 @@ def send_manual_status_report() -> None:
         )
         ranked_symbols = [
             item["symbol"] for item in ranked
-            if item.get("symbol") and item["symbol"] != XAUT_SYMBOL
-        ]
+            if item.get("symbol") and item["symbol"] not in (BTC_SYMBOL, XAUT_SYMBOL)
+        ][:RATINGS_REPORT_SYMBOL_COUNT]
         ticker_map = get_ticker_map()
         symbols = ([XAUT_SYMBOL] if XAUT_SYMBOL in ticker_map else []) + ranked_symbols
 
