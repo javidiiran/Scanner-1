@@ -432,6 +432,9 @@ def detect_impulse_macd_crossover(
     if len(candles) < length_ma + length_signal + 1:
         raise ValueError("Insufficient closed candles")
 
+    if len(timestamps) > 1 and np.any(np.diff(timestamps.astype(np.int64)) <= 0):
+        raise ValueError("Candle timestamps must be strictly increasing and unique")
+
     try:
         highs = [
             float(candle["high"])
@@ -481,6 +484,10 @@ def detect_impulse_macd_crossover(
     )
 
     if not all(np.isfinite(value) for value in values):
+        return None
+
+    # Neutral MD is not a directional Impulse state and cannot trigger.
+    if previous_md == 0.0 or current_md == 0.0:
         return None
 
     previous_difference = (
