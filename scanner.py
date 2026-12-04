@@ -61,6 +61,11 @@ from indicators.technical_ratings import (
     get_direction,
 )
 
+from indicators.macd import (
+    calculate_impulse_macd as _calculate_impulse_macd_core,
+    detect_impulse_macd_crossover,
+)
+
 from services.market_data import (
     get_candles,
     get_rating_candles,
@@ -357,289 +362,6 @@ def _get_24h_change_map() -> Dict[str, float]:
 # Impulse MACD chart calculation and rendering
 # ============================================================
 
-def _sma_with_none(
-    values: List[Optional[float]],
-    length: int,
-) -> List[Optional[float]]:
-    """
-    Simple moving average.
-
-    A value is produced only when the complete window
-    contains valid values.
-    """
-
-    output = [None] * len(values)
-
-    for i in range(length - 1, len(values)):
-        window = values[i - length + 1:i + 1]
-
-        if any(value is None for value in window):
-            continue
-
-        output[i] = sum(window) / length
-
-    return output
-
-
-def _smma(
-    values: List[float],
-    length: int,
-) -> List[Optional[float]]:
-    """
-    LazyBear-style SMMA.
-
-    Initial value is SMA(length), followed by:
-    SMMA = (previous SMMA * (length - 1) + source) / length
-    """
-
-    output = [None] * len(values)
-
-    if len(values) < length:
-        return output
-
-    initial = sum(values[:length]) / length
-    output[length - 1] = initial
-
-    for i in range(length, len(values)):
-        previous = output[i - 1]
-
-        output[i] = (
-            previous * (length - 1) + values[i]
-        ) / length
-
-    return output
-
-
-def _ema_with_none(
-    values: List[Optional[float]],
-    length: int,
-) -> List[Optional[float]]:
-    """
-    EMA that starts at the first valid source value.
-
-    Used for the ZLEMA calculation in Impulse MACD.
-    """
-
-    output = [None] * len(values)
-
-    alpha = 2.0 / (length + 1.0)
-
-    previous = None
-
-    for i, value in enumerate(values):
-        if value is None:
-            continue
-
-        if previous is None:
-            previous = value
-        else:
-            previous = (
-                alpha * value
-                + (1.0 - alpha) * previous
-            )
-
-        output[i] = previous
-
-    return output
-
-
-def _calculate_impulse_macd(
-    candles: List[dict],
-    length_ma: int = 34,
-    length_signal: int = 9,
-) -> Tuple[List[Optional[float]], List[Optional[float]]]:
-    """
-    Calculate LazyBear Impulse MACD.
-
-    src = (high + low + close) / 3
-    hi  = SMMA(high, lengthMA)
-    lo  = SMMA(low, lengthMA)
-    mi  = ZLEMA(src, lengthMA)
-
-    md = mi > hi ? mi - hi :
-         mi < lo ? mi - lo : 0
-
-    signal = SMA(md, lengthSignal)
-
-    Only MD and Signal are returned for charting.
-    """
-
-    if len(candles) < length_ma + length_signal:
-        raise ValueError(
-            "Not enough candles for Impulse MACD chart: "
-            f"received {len(candles)}, "
-            f"need at least {length_ma + length_signal}"
-        )
-
-    highs = []
-    lows = []
-    sources = []
-
-    for candle in candles:
-        high = _safe_float(candle.get("high"))
-        low = _safe_float(candle.get("low"))
-        close = _safe_float(candle.get("close"))
-
-        if high is None or low is None or close is None:
-            raise ValueError(
-                "Invalid OHLC value in Impulse MACD chart data"
-            )
-
-        highs.append(high)
-        lows.append(low)
-
-        sources.append(
-            (high + low + close) / 3.0
-        )
-
-    hi = _smma(
-        highs,
-        length_ma,
-    )
-
-    lo = _smma(
-        lows,
-        length_ma,
-    )
-
-    lag = (length_ma - 1) // 2
-
-    zlema_source = [None] * len(sources)
-
-    for i in range(lag, len(sources)):
-        zlema_source[i] = (
-            sources[i]
-            + (sources[i] - sources[i - lag])
-        )
-
-    mi = _ema_with_none(
-        zlema_source,
-        length_ma,
-    )
-
-    md = [None] * len(candles)
-
-    for i in range(len(candles)):
-        if (
-            mi[i] is None
-            or hi[i] is None
-            or lo[i] is None
-        ):
-            continue
-
-        if mi[i] > hi[i]:
-            md[i] = mi[i] - hi[i]
-
-        elif mi[i] < lo[i]:
-            md[i] = mi[i] - lo[i]
-
-        else:
-            md[i] = 0.0
-
-    signal_line = _sma_with_none(
-        md,
-        length_signal,
-    )
-
-    return md, signal_line
-
-
-def detect_impulse_macd_crossover(
-    candles: List[dict],
-    candle_timestamps: List[int],
-    length_ma: int = 34,
-    length_signal: int = 9,
-):
-    """
-    Detect a NEW Impulse MACD crossover using
-    the exact same calculation as the chart.
-
-    BUY:
-        Previous MD < Previous Signal
-        Current MD > Current Signal
-
-    SELL:
-        Previous MD > Previous Signal
-        Current MD < Current Signal
-
-    Neutral MD == 0 is ignored.
-
-    Uses the latest two CLOSED candles.
-    No next-candle confirmation is required.
-    """
-
-    if len(candles) != len(candle_timestamps):
-        raise ValueError(
-            "Candles and timestamps must have equal lengths"
-        )
-
-    if len(candles) < length_ma + length_signal:
-        return None
-
-    md, signal_line = _calculate_impulse_macd(
-        candles,
-        length_ma=length_ma,
-        length_signal=length_signal,
-    )
-
-    previous_md = md[-2]
-    current_md = md[-1]
-
-    previous_signal = signal_line[-2]
-    current_signal = signal_line[-1]
-
-    if any(
-        value is None
-        for value in (
-            previous_md,
-            current_md,
-            previous_signal,
-            current_signal,
-        )
-    ):
-        return None
-
-    # Ignore neutral Impulse states.
-    if previous_md == 0.0 or current_md == 0.0:
-        return None
-
-    previous_difference = (
-        previous_md - previous_signal
-    )
-
-    current_difference = (
-        current_md - current_signal
-    )
-
-    direction = None
-
-    if (
-        previous_difference < 0.0
-        and current_difference > 0.0
-    ):
-        direction = "BUY"
-
-    elif (
-        previous_difference > 0.0
-        and current_difference < 0.0
-    ):
-        direction = "SELL"
-
-    if direction is None:
-        return None
-
-    return SimpleNamespace(
-        direction=direction,
-        macd=float(current_md),
-        signal=float(current_signal),
-        histogram=float(current_difference),
-        previous_macd=float(previous_md),
-        previous_signal=float(previous_signal),
-        previous_histogram=float(previous_difference),
-        candle_timestamp=int(candle_timestamps[-1]),
-    )
-
-
 def _create_impulse_macd_chart(
     symbol: str,
     candles: List[dict],
@@ -647,194 +369,117 @@ def _create_impulse_macd_chart(
     limit: int = 100,
 ) -> str:
     """
-    Create an Impulse MACD chart.
+    Render the canonical Impulse MACD engine output.
 
-    Chart contains only:
-      - Impulse MACD (MD)
-      - Impulse MACD Signal
-
-    Only genuine non-neutral line crossings are marked.
-
-    No histogram is plotted.
+    IMPORTANT:
+    - Calculate MD/Signal once over the complete supplied closed-candle
+      history (warm-up included).
+    - Only then crop the visible chart window.
+    - The plotted crossing markers use the exact same strict crossover
+      and non-neutral MD rules as indicators.macd.detect_impulse_macd_crossover.
     """
-
     import matplotlib
 
     matplotlib.use("Agg")
 
     import matplotlib.pyplot as plt
+    import numpy as np
 
-    chart_candles = candles[-limit:]
+    if limit < 2:
+        raise ValueError("Impulse MACD chart limit must be at least 2")
 
-    if len(chart_candles) < 34 + 9:
+    if len(candles) < 34 + 9 + 1:
         raise ValueError(
-            f"{symbol}: insufficient closed candles "
-            "for Impulse MACD chart"
+            f"{symbol}: insufficient closed candles for Impulse MACD chart"
         )
 
-    md, signal_line = _calculate_impulse_macd(
-        chart_candles,
+    highs = [float(candle["high"]) for candle in candles]
+    lows = [float(candle["low"]) for candle in candles]
+    closes = [float(candle["close"]) for candle in candles]
+
+    # One authoritative calculation shared with the signal detector.
+    md, signal_line, _histogram = _calculate_impulse_macd_core(
+        highs=highs,
+        lows=lows,
+        closes=closes,
         length_ma=34,
         length_signal=9,
     )
 
-    valid_md_x = []
-    valid_md = []
+    start = max(0, len(candles) - limit)
+    visible_md = md[start:]
+    visible_signal = signal_line[start:]
+    x_values = np.arange(start, len(candles))
 
-    valid_signal_x = []
-    valid_signal = []
+    if not np.any(np.isfinite(visible_md)) or not np.any(np.isfinite(visible_signal)):
+        raise ValueError(f"{symbol}: Impulse MACD values unavailable")
 
-    for i in range(len(chart_candles)):
-        if md[i] is not None:
-            valid_md_x.append(i)
-            valid_md.append(md[i])
-
-        if signal_line[i] is not None:
-            valid_signal_x.append(i)
-            valid_signal.append(signal_line[i])
-
-    if not valid_md or not valid_signal:
-        raise ValueError(
-            f"{symbol}: Impulse MACD values unavailable"
-        )
-
-    fig, ax = plt.subplots(
-        figsize=(12, 5),
-        dpi=130,
-    )
+    fig, ax = plt.subplots(figsize=(12, 5), dpi=130)
 
     try:
         ax.plot(
-            valid_md_x,
-            valid_md,
+            x_values,
+            visible_md,
             label="Impulse MACD (MD)",
             linewidth=1.8,
         )
-
         ax.plot(
-            valid_signal_x,
-            valid_signal,
+            x_values,
+            visible_signal,
             label="Impulse MACD Signal",
             linewidth=1.6,
         )
 
-        # Mark only valid non-neutral crossings.
-        for i in range(1, len(chart_candles)):
-            if (
-                md[i - 1] is None
-                or md[i] is None
-                or signal_line[i - 1] is None
-                or signal_line[i] is None
-            ):
+        # Match the signal engine exactly: strict cross, closed bars,
+        # and both MD values must be non-neutral.
+        for index in range(max(1, start), len(candles)):
+            values = (
+                md[index - 1],
+                md[index],
+                signal_line[index - 1],
+                signal_line[index],
+            )
+            if not all(np.isfinite(value) for value in values):
                 continue
 
-            previous_difference = (
-                md[i - 1] - signal_line[i - 1]
-            )
+            previous_md, current_md, previous_signal, current_signal = values
+            if previous_md == 0.0 or current_md == 0.0:
+                continue
 
-            current_difference = (
-                md[i] - signal_line[i]
-            )
+            previous_diff = previous_md - previous_signal
+            current_diff = current_md - current_signal
 
-            # BUY: genuine upward crossover.
-            # Both MD values must be non-zero.
-            if (
-                md[i - 1] != 0.0
-                and md[i] != 0.0
-                and previous_difference < 0.0
-                and current_difference > 0.0
-            ):
-                ax.scatter(
-                    i,
-                    md[i],
-                    marker="^",
-                    s=85,
-                    color="green",
-                    zorder=5,
-                )
-
+            if previous_diff < 0.0 and current_diff > 0.0:
+                ax.scatter(index, current_md, marker="^", s=85, color="green", zorder=5)
                 ax.annotate(
-                    "BUY",
-                    (i, md[i]),
-                    xytext=(0, 10),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=8,
-                    color="green",
-                    fontweight="bold",
+                    "BUY", (index, current_md), xytext=(0, 10),
+                    textcoords="offset points", ha="center",
+                    fontsize=8, color="green", fontweight="bold",
                 )
-
-            # SELL: genuine downward crossover.
-            # Both MD values must be non-zero.
-            elif (
-                md[i - 1] != 0.0
-                and md[i] != 0.0
-                and previous_difference > 0.0
-                and current_difference < 0.0
-            ):
-                ax.scatter(
-                    i,
-                    md[i],
-                    marker="v",
-                    s=85,
-                    color="red",
-                    zorder=5,
-                )
-
+            elif previous_diff > 0.0 and current_diff < 0.0:
+                ax.scatter(index, current_md, marker="v", s=85, color="red", zorder=5)
                 ax.annotate(
-                    "SELL",
-                    (i, md[i]),
-                    xytext=(0, -15),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=8,
-                    color="red",
-                    fontweight="bold",
+                    "SELL", (index, current_md), xytext=(0, -15),
+                    textcoords="offset points", ha="center",
+                    fontsize=8, color="red", fontweight="bold",
                 )
 
-        ax.axhline(
-            0,
-            linewidth=0.8,
-            alpha=0.6,
-        )
-
+        ax.axhline(0, linewidth=0.8, alpha=0.6)
         ax.set_title(
-            f"{symbol} | Impulse MACD | 30m | "
-            f"Direction: {direction}"
+            f"{symbol} | Impulse MACD | 30m | Direction: {direction}"
         )
-
-        ax.set_xlabel(
-            "Closed candle index"
-        )
-
-        ax.set_ylabel(
-            "Impulse MACD value"
-        )
-
-        ax.grid(
-            True,
-            alpha=0.25,
-        )
-
-        ax.legend(
-            loc="best",
-        )
-
+        ax.set_xlabel("Closed candle index (full-history index)")
+        ax.set_ylabel("Impulse MACD value")
+        ax.grid(True, alpha=0.25)
+        ax.legend(loc="best")
         fig.tight_layout()
 
         file_descriptor, chart_path = tempfile.mkstemp(
             prefix="scanner1_impulse_macd_",
             suffix=".png",
         )
-
         os.close(file_descriptor)
-
-        fig.savefig(
-            chart_path,
-            format="png",
-            bbox_inches="tight",
-        )
-
+        fig.savefig(chart_path, format="png", bbox_inches="tight")
         return chart_path
 
     finally:
