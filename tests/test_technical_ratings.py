@@ -120,3 +120,105 @@ def test_only_5m_15m_30m_gate_technical_ratings_reports():
         timeframe in RATINGS_TRIGGER_TIMEFRAMES
         for timeframe in ("1h", "4h", "1d")
     )
+
+
+def test_higher_timeframes_never_gate_btc_ratings_direction():
+    from scanner import _get_btc_confirmed_direction
+
+    ratings = {
+        "5m": {"all_rating": "STRONG_BUY"},
+        "15m": {"all_rating": "BUY"},
+        "30m": {"all_rating": "STRONG_BUY"},
+        # Deliberately conflicting display-only timeframes.
+        "1h": {"all_rating": "STRONG_SELL"},
+        "4h": {"all_rating": "NEUTRAL"},
+        "1d": {"all_rating": "SELL"},
+    }
+    assert _get_btc_confirmed_direction(ratings) == "BUY"
+
+
+def test_ratings_report_has_no_impulse_macd_dependency(monkeypatch):
+    import scanner
+
+    symbols = [f"PF_TEST{i}USD" for i in range(10)]
+    btc_ratings = {
+        timeframe: {"all_rating": "BUY", "overall_score": 0.3}
+        for timeframe in RATINGS_DISPLAY_TIMEFRAMES
+    }
+    sent = {}
+
+    monkeypatch.setattr(scanner, "_get_btc_ratings", lambda: btc_ratings)
+    monkeypatch.setattr(scanner, "_get_ranked_symbols", lambda direction, count: symbols)
+    monkeypatch.setattr(scanner, "get_ticker_map", lambda: {scanner.XAUT_SYMBOL: {}})
+    monkeypatch.setattr(
+        scanner,
+        "_get_symbol_ratings",
+        lambda requested: ({symbol: {} for symbol in requested}, {symbol: {} for symbol in requested}),
+    )
+    monkeypatch.setattr(
+        scanner,
+        "send_signal_report",
+        lambda **kwargs: sent.update(kwargs) or True,
+    )
+    monkeypatch.setattr(scanner, "save_state", lambda state: None)
+    monkeypatch.setattr(
+        scanner,
+        "get_macd_candles",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("MACD data was accessed")),
+    )
+    monkeypatch.setattr(
+        scanner,
+        "_create_impulse_macd_chart",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("MACD chart was created")),
+    )
+
+    state = scanner._default_state()
+    scanner.run_ratings_engine(state)
+
+    assert sent["direction"] == "BUY"
+    assert sent["images"] == []
+    assert state["ratings"]["last_reported_direction"] == "BUY"
+
+
+def test_slow_engine_does_not_block_independent_engine_worker(monkeypatch):
+    import threading
+    import time
+    import scanner
+
+    monkeypatch.setattr(scanner, "RUNNING", True)
+    monkeypatch.setattr(scanner, "SCAN_INTERVAL_SECONDS", 120)
+
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    fast_started = threading.Event()
+    deadline = time.monotonic() + 2.0
+
+    def slow_engine(state):
+        slow_started.set()
+        release_slow.wait(timeout=3.0)
+
+    def fast_engine(state):
+        fast_started.set()
+
+    state = scanner._default_state()
+    slow_worker = threading.Thread(
+        target=scanner._run_engine_loop,
+        args=("slow-test", slow_engine, state, deadline),
+        daemon=True,
+    )
+    fast_worker = threading.Thread(
+        target=scanner._run_engine_loop,
+        args=("fast-test", fast_engine, state, deadline),
+        daemon=True,
+    )
+
+    try:
+        slow_worker.start()
+        assert slow_started.wait(timeout=0.5)
+        fast_worker.start()
+        assert fast_started.wait(timeout=0.5)
+    finally:
+        release_slow.set()
+        monkeypatch.setattr(scanner, "RUNNING", False)
+        slow_worker.join(timeout=1.0)
+        fast_worker.join(timeout=1.0)
