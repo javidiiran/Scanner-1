@@ -1206,7 +1206,7 @@ def send_manual_status_report() -> None:
             else "BUY"
         )
         ranked = get_top_directional_symbols(
-            ranking_direction, count=MACD_REPORT_SYMBOL_COUNT
+            ranking_direction, count=MACD_REPORT_SYMBOL_COUNT + 2
         )
         ranked_symbols = [
             item["symbol"] for item in ranked
@@ -1272,7 +1272,7 @@ def send_manual_status_report() -> None:
         )
 
         ranked = get_top_directional_symbols(
-            ranking_direction, count=RATINGS_REPORT_SYMBOL_COUNT
+            ranking_direction, count=RATINGS_REPORT_SYMBOL_COUNT + 2
         )
         ranked_symbols = [
             item["symbol"] for item in ranked
