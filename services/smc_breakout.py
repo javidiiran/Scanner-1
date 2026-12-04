@@ -563,16 +563,10 @@ def _scan_symbol(symbol: str) -> Optional[dict]:
         )
     )
     selected = candidates[0]
-    try:
-        selected["chart_path"] = _create_smc_50_candle_chart(
-            symbol=symbol,
-            candles=candles,
-            boxes=boxes,
-            direction=selected["direction"],
-        )
-    except Exception:
-        LOG.exception("Could not create 50-candle SMC chart for %s", symbol)
-        selected["chart_path"] = None
+    # Carry chart inputs out of the worker; Matplotlib rendering is done
+    # sequentially by the engine to avoid concurrent pyplot access.
+    selected["_chart_candles"] = candles
+    selected["_chart_boxes"] = boxes
     return selected
 
 
@@ -695,6 +689,23 @@ def run_smc_breakout_engine(
         return
 
     events.sort(key=lambda item: (item["direction"], item["symbol"]))
+
+    # Render one chart per SMC event sequentially (50 closed 15m candles
+    # with only the currently valid Internal/Swing order blocks).
+    for event in events:
+        chart_candles = event.pop("_chart_candles", [])
+        chart_boxes = event.pop("_chart_boxes", [])
+        try:
+            event["chart_path"] = _create_smc_50_candle_chart(
+                symbol=event["symbol"],
+                candles=chart_candles,
+                boxes=chart_boxes,
+                direction=event["direction"],
+            )
+        except Exception:
+            LOG.exception("Could not create 50-candle SMC chart for %s", event["symbol"])
+            event["chart_path"] = None
+
     message = _build_alert_message(events)
 
     # Send the SMC text report and its 50-candle valid-order-block charts.
