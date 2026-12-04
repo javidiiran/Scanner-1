@@ -41,7 +41,7 @@ def _send_control_button():
         "text": "🎛 کنترل Scanner 1\nبرای دریافت وضعیت فعلی هر دو موتور، دکمه زیر را بزنید. این درخواست هیچ سیگنال یا وضعیت خودکاری را تغییر نمی‌دهد.",
         "reply_markup": {
             "inline_keyboard": [[{
-                "text": "📊 دریافت وضعیت فعلی دو موتور",
+                "text": "📊 گزارش لحظه‌ای دو موتور",
                 "callback_data": CALLBACK_DATA,
             }]]
         },
