@@ -27,6 +27,7 @@ from services.market_data import (
     get_candles,
 )
 from services.telegram import send_message, send_ordered_images
+from indicators.macd import calculate_impulse_macd
 
 
 LOG = logging.getLogger("scanner1.smc")
@@ -420,6 +421,7 @@ def _create_smc_50_candle_chart(
     candles: list[Candle],
     boxes: list[tuple[str, OrderBlock]],
     direction: str,
+    impulse_candles: Optional[list[dict]] = None,
 ) -> str:
     """Render the latest 50 closed 15m candles with currently valid SMC OBs."""
     import matplotlib
@@ -433,7 +435,12 @@ def _create_smc_50_candle_chart(
     if len(visible) < visible_count:
         raise ValueError(f"{symbol}: fewer than 50 closed candles for SMC chart")
 
-    fig, ax = plt.subplots(figsize=(13, 7), dpi=130)
+    fig, (ax, impulse_ax) = plt.subplots(
+        2, 1,
+        figsize=(13, 9),
+        dpi=130,
+        gridspec_kw={"height_ratios": [3, 1]},
+    )
     try:
         for x, candle in enumerate(visible):
             rising = candle.close >= candle.open
@@ -491,10 +498,66 @@ def _create_smc_50_candle_chart(
         ]
         ax.set_xticks(tick_positions)
         ax.set_xticklabels(tick_labels, rotation=35, ha="right")
-        ax.set_title(f"{symbol} | SMC Order Blocks | 15m | Last 50 closed candles | {direction}")
+        ax.set_title(
+            f"{symbol} | Price + Valid SMC Order Blocks | 15m | "
+            f"Last 50 closed candles | {direction}"
+        )
         ax.set_xlabel("UTC time")
         ax.set_ylabel("Price")
         ax.grid(True, alpha=0.22)
+
+        # The lower panel is visual-only LazyBear Impulse MACD on closed 1h candles.
+        if impulse_candles and len(impulse_candles) >= 43:
+            highs = [float(item["high"]) for item in impulse_candles]
+            lows = [float(item["low"]) for item in impulse_candles]
+            closes = [float(item["close"]) for item in impulse_candles]
+            md, signal_line, histogram = calculate_impulse_macd(
+                highs=highs,
+                lows=lows,
+                closes=closes,
+                length_ma=34,
+                length_signal=9,
+            )
+            impulse_start = max(0, len(impulse_candles) - 100)
+            impulse_x = list(range(impulse_start, len(impulse_candles)))
+            visible_md = md[impulse_start:]
+            visible_signal = signal_line[impulse_start:]
+            visible_histogram = histogram[impulse_start:]
+            impulse_ax.bar(
+                impulse_x,
+                visible_histogram,
+                width=0.65,
+                alpha=0.35,
+                label="Impulse Histogram",
+            )
+            impulse_ax.plot(
+                impulse_x,
+                visible_md,
+                linewidth=1.5,
+                label="Impulse MD",
+            )
+            impulse_ax.plot(
+                impulse_x,
+                visible_signal,
+                linewidth=1.3,
+                label="Impulse Signal",
+            )
+            impulse_ax.axhline(0, linewidth=0.8, alpha=0.6)
+            impulse_ax.set_title(f"{symbol} | Impulse MACD | 1h (visual only)")
+            impulse_ax.set_xlabel("Closed 1h candle index")
+            impulse_ax.set_ylabel("Impulse")
+            impulse_ax.grid(True, alpha=0.22)
+            impulse_ax.legend(loc="best")
+        else:
+            impulse_ax.text(
+                0.5, 0.5,
+                "Impulse MACD 1h unavailable",
+                ha="center", va="center",
+                transform=impulse_ax.transAxes,
+            )
+            impulse_ax.set_title(f"{symbol} | Impulse MACD | 1h (visual only)")
+            impulse_ax.set_axis_off()
+
         fig.tight_layout()
 
         descriptor, path = tempfile.mkstemp(prefix="scanner1_smc_50c_", suffix=".png")
@@ -503,6 +566,32 @@ def _create_smc_50_candle_chart(
         return path
     finally:
         plt.close(fig)
+
+
+def create_report_chart(
+    symbol: str,
+    direction: str = "STATUS",
+) -> str:
+    """
+    Build the common report chart for any symbol:
+    latest 50 closed 15m price candles with valid SMC boxes above,
+    and visual-only 1h Impulse MACD in the lower panel.
+    """
+    candles = _fetch_closed_15m_candles(symbol)
+    boxes = build_all_smc_boxes(candles)
+    impulse_candles = get_candles(
+        symbol=symbol,
+        timeframe="1h",
+        limit=300,
+        closed_only=True,
+    )
+    return _create_smc_50_candle_chart(
+        symbol=symbol,
+        candles=candles,
+        boxes=boxes,
+        direction=direction,
+        impulse_candles=impulse_candles,
+    )
 
 
 def _scan_symbol(symbol: str) -> Optional[dict]:
@@ -696,11 +785,18 @@ def run_smc_breakout_engine(
         chart_candles = event.pop("_chart_candles", [])
         chart_boxes = event.pop("_chart_boxes", [])
         try:
+            impulse_candles = get_candles(
+                symbol=event["symbol"],
+                timeframe="1h",
+                limit=300,
+                closed_only=True,
+            )
             event["chart_path"] = _create_smc_50_candle_chart(
                 symbol=event["symbol"],
                 candles=chart_candles,
                 boxes=chart_boxes,
                 direction=event["direction"],
+                impulse_candles=impulse_candles,
             )
         except Exception:
             LOG.exception("Could not create 50-candle SMC chart for %s", event["symbol"])
