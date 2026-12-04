@@ -54,6 +54,7 @@ from services.market_data import (
 
 from services.smc_breakout import (
     run_smc_breakout_engine as _run_smc_breakout_engine,
+    create_report_chart as _create_smc_impulse_chart,
 )
 
 from services.telegram import (
@@ -680,7 +681,37 @@ def _create_impulse_macd_report_charts(
         raise
 
 
-# ============================================================
+def _create_report_chart_images(
+    symbols: List[str],
+    direction: str,
+) -> List[dict]:
+    """
+    Build the same combined SMC + Impulse chart for every report symbol.
+
+    Upper panel: last 50 closed 15m price candles and valid SMC boxes.
+    Lower panel: closed 1h Impulse MACD, visual-only.
+    """
+    image_items = []
+    for symbol in symbols:
+        try:
+            chart_path = _create_smc_impulse_chart(
+                symbol=symbol,
+                direction=direction,
+            )
+            image_items.append({
+                "symbol": symbol,
+                "path": chart_path,
+                "caption": (
+                    f"{'🟢' if direction == 'BUY' else '🔴' if direction == 'SELL' else '⚪'} "
+                    f"{direction} | {symbol} | Price + SMC 15m + Impulse MACD 1h"
+                ),
+            })
+        except Exception:
+            logger.exception(
+                "Could not create combined SMC/Impulse chart for %s",
+                symbol,
+            )
+    return image_items
 
 
 # ============================================================
@@ -1010,8 +1041,13 @@ def run_ratings_engine(state: dict) -> None:
         + f"\n\nزمان گزارش: {_utc_time()}"
     )
 
-    # Attach only the two BTC 1h visual indicators; Impulse is not a text signal.
-    technical_images = _create_btc_technical_images()
+    # Every report chart uses the same price+SMC upper panel and visual-only
+    # 1h Impulse MACD lower panel: BTC + XAUT + the ten ranked symbols.
+    chart_symbols = [BTC_SYMBOL, *symbols]
+    technical_images = _create_report_chart_images(
+        chart_symbols,
+        direction,
+    )
     try:
         send_message(message)
         if technical_images:
@@ -1061,9 +1097,7 @@ def send_manual_status_report() -> None:
     report_sections = []
     image_items = []
 
-    # Attach BTC 1h Impulse MACD and RSI images only; do not announce Impulse in text.
-    image_items = _create_btc_technical_images()
-
+    # Charts are generated after the 12 report symbols are selected.
     try:
         btc_ratings = _get_btc_ratings()
         confirmed_direction = _get_btc_confirmed_direction(btc_ratings)
@@ -1119,6 +1153,15 @@ def send_manual_status_report() -> None:
         ][:RATINGS_REPORT_SYMBOL_COUNT]
         ticker_map = get_ticker_map()
         symbols = ([XAUT_SYMBOL] if XAUT_SYMBOL in ticker_map else []) + ranked_symbols
+
+        # Manual status always includes BTC + XAUT + ten ranked symbols.
+        # The same combined chart format is used in manual and automatic reports.
+        chart_symbols = [BTC_SYMBOL, XAUT_SYMBOL, *ranked_symbols]
+        image_items = _create_report_chart_images(
+            chart_symbols,
+            ranking_direction,
+        )
+
         btc_normalized = _normalize_rating_map(btc_ratings)
         ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
         report_sections.extend([
