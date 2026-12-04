@@ -172,6 +172,21 @@ def rolling_mean(values, period):
     return sma(values, period)
 
 
+def wma(values, period):
+    """Weighted moving average; newest candle receives the highest weight."""
+    values = np.asarray(values, dtype=float)
+    result = np.full(len(values), np.nan, dtype=float)
+    if len(values) < period:
+        return result
+    weights = np.arange(1, period + 1, dtype=float)
+    denominator = float(np.sum(weights))
+    for i in range(period - 1, len(values)):
+        window = values[i - period + 1:i + 1]
+        if np.all(np.isfinite(window)):
+            result[i] = float(np.dot(window, weights) / denominator)
+    return result
+
+
 def safe_divide(a, b):
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
@@ -478,18 +493,11 @@ def calculate_ma_votes(data):
             ma[-1],
         )
 
-    # Hull Moving Average (9)
-    half = sma(close, 4)
-    full = sma(close, 9)
-
+    # Hull Moving Average (9): WMA(sqrt(9), 2*WMA(9/2)-WMA(9)).
+    half = wma(close, 4)
+    full = wma(close, 9)
     raw_hma = 2.0 * half - full
-
-    hma = np.full(len(close), np.nan)
-
-    valid = np.isfinite(raw_hma)
-
-    if np.sum(valid) >= 3:
-        hma[valid] = sma(raw_hma[valid], 3)
+    hma = wma(raw_hma, 3)
 
     votes["HMA_9"] = _direction(
         close[-1],
