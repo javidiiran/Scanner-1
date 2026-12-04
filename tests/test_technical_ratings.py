@@ -106,19 +106,18 @@ def test_ultimate_oscillator_extremes_are_contrarian():
 
 
 
-def test_only_5m_15m_30m_gate_technical_ratings_reports():
-    assert RATINGS_TRIGGER_TIMEFRAMES == ["5m", "15m", "30m"]
+
+def test_first_four_timeframes_gate_technical_ratings_reports():
+    assert RATINGS_TRIGGER_TIMEFRAMES == ["5m", "15m", "30m", "1h"]
     assert all(
         timeframe in RATINGS_DISPLAY_TIMEFRAMES
         for timeframe in RATINGS_TRIGGER_TIMEFRAMES
     )
-    # Higher timeframes remain available for display, not confirmation.
-    assert "1h" in RATINGS_DISPLAY_TIMEFRAMES
     assert "4h" in RATINGS_DISPLAY_TIMEFRAMES
     assert "1d" in RATINGS_DISPLAY_TIMEFRAMES
     assert not any(
         timeframe in RATINGS_TRIGGER_TIMEFRAMES
-        for timeframe in ("1h", "4h", "1d")
+        for timeframe in ("4h", "1d")
     )
 
 
@@ -129,15 +128,29 @@ def test_higher_timeframes_never_gate_btc_ratings_direction():
         "5m": {"all_rating": "STRONG_BUY"},
         "15m": {"all_rating": "BUY"},
         "30m": {"all_rating": "STRONG_BUY"},
-        # Deliberately conflicting display-only timeframes.
-        "1h": {"all_rating": "STRONG_SELL"},
-        "4h": {"all_rating": "NEUTRAL"},
+        "1h": {"all_rating": "BUY"},
+        # Only the two display-only timeframes may disagree.
+        "4h": {"all_rating": "STRONG_SELL"},
         "1d": {"all_rating": "SELL"},
     }
     assert _get_btc_confirmed_direction(ratings) == "BUY"
 
 
-def test_ratings_report_has_no_impulse_macd_dependency(monkeypatch):
+def test_all_four_primary_timeframes_must_agree():
+    from scanner import _get_btc_confirmed_direction
+
+    ratings = {
+        "5m": {"all_rating": "BUY"},
+        "15m": {"all_rating": "BUY"},
+        "30m": {"all_rating": "BUY"},
+        "1h": {"all_rating": "SELL"},
+        "4h": {"all_rating": "BUY"},
+        "1d": {"all_rating": "BUY"},
+    }
+    assert _get_btc_confirmed_direction(ratings) is None
+
+
+def test_reports_only_on_complete_four_timeframe_reversals(monkeypatch):
     import scanner
 
     symbols = [f"PF_TEST{i}USD" for i in range(10)]
@@ -145,7 +158,7 @@ def test_ratings_report_has_no_impulse_macd_dependency(monkeypatch):
         timeframe: {"all_rating": "BUY", "overall_score": 0.3}
         for timeframe in RATINGS_DISPLAY_TIMEFRAMES
     }
-    sent = {}
+    sent_messages = []
 
     monkeypatch.setattr(scanner, "_get_btc_ratings", lambda: btc_ratings)
     monkeypatch.setattr(scanner, "_get_ranked_symbols", lambda direction, count: symbols)
@@ -153,32 +166,48 @@ def test_ratings_report_has_no_impulse_macd_dependency(monkeypatch):
     monkeypatch.setattr(
         scanner,
         "_get_symbol_ratings",
-        lambda requested: ({symbol: {} for symbol in requested}, {symbol: {} for symbol in requested}),
+        lambda requested: (
+            {symbol: {} for symbol in requested},
+            {symbol: {} for symbol in requested},
+        ),
     )
-    monkeypatch.setattr(
-        scanner,
-        "send_signal_report",
-        lambda **kwargs: sent.update(kwargs) or True,
-    )
+    monkeypatch.setattr(scanner, "build_ratings_report", lambda **kwargs: "TECHNICAL RATINGS BODY")
+    monkeypatch.setattr(scanner, "send_message", sent_messages.append)
+    monkeypatch.setattr(scanner, "send_manual_status_button", lambda: None)
     monkeypatch.setattr(scanner, "save_state", lambda state: None)
-    monkeypatch.setattr(
-        scanner,
-        "get_macd_candles",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("MACD data was accessed")),
-    )
-    monkeypatch.setattr(
-        scanner,
-        "_create_impulse_macd_chart",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("MACD chart was created")),
-    )
 
     state = scanner._default_state()
+
+    # First alignment establishes a baseline silently.
     scanner.run_ratings_engine(state)
-
-    assert sent["direction"] == "BUY"
-    assert sent["images"] == []
     assert state["ratings"]["last_reported_direction"] == "BUY"
+    assert sent_messages == []
 
+    # No report while the four primary timeframes remain BUY.
+    scanner.run_ratings_engine(state)
+    assert sent_messages == []
+
+    # Three SELL + one BUY is not a complete reversal.
+    for timeframe in ("5m", "15m", "30m"):
+        btc_ratings[timeframe]["all_rating"] = "SELL"
+    scanner.run_ratings_engine(state)
+    assert sent_messages == []
+
+    # All four SELL: one red report.
+    btc_ratings["1h"]["all_rating"] = "SELL"
+    scanner.run_ratings_engine(state)
+    assert len(sent_messages) == 1
+    assert sent_messages[-1].startswith("🔴 ")
+    assert "TECHNICAL RATINGS BODY" in sent_messages[-1]
+    assert state["ratings"]["last_reported_direction"] == "SELL"
+
+    # Complete reversal back to BUY: one green report.
+    for timeframe in ("5m", "15m", "30m", "1h"):
+        btc_ratings[timeframe]["all_rating"] = "BUY"
+    scanner.run_ratings_engine(state)
+    assert len(sent_messages) == 2
+    assert sent_messages[-1].startswith("🟢 ")
+    assert state["ratings"]["last_reported_direction"] == "BUY"
 
 def test_slow_engine_does_not_block_independent_engine_worker(monkeypatch):
     import threading
