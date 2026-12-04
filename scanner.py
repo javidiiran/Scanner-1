@@ -1021,44 +1021,54 @@ def run_ratings_engine(state: dict) -> None:
         + f"\n\nزمان گزارش: {_utc_time()}"
     )
 
-    # Impulse MACD is report-only information. Its state never gates
-    # Technical Ratings report eligibility or direction.
+    # Send the Technical Ratings report first as its own Telegram message.
+    # Impulse MACD does not gate, alter, or trigger this report.
+    send_message(message)
+
+    # Update the Technical Ratings state after its report is delivered.
+    state["ratings"]["last_reported_direction"] = (
+        direction
+    )
+    save_state(state)
+
+    logger.info(
+        "Technical Ratings report successfully delivered"
+    )
+
+    # Only after a valid Technical Ratings report has been sent, deliver
+    # the current Impulse MACD status as a separate follow-up Telegram report.
+    # Impulse calculations remain independent and never trigger reporting.
     try:
         impulse_status = _get_impulse_macd_current_status()
     except Exception as exc:
         logger.exception(
-            "Could not retrieve current Impulse MACD status for Technical Ratings report"
+            "Could not retrieve current Impulse MACD status for follow-up report"
         )
         impulse_status = (
             "وضعیت فعلی Impulse MACD در دسترس نیست: "
             + str(exc)[:500]
         )
 
-    message = (
-        message
-        + "\n\n━━━━━━━━━━━━━━━━━━\n"
-        + "وضعیت فعلی موتور BTC Impulse MACD | 1h:\n"
+    impulse_message = (
+        "📊 SCANNER 1 | گزارش مستقل موتور BTC Impulse MACD | 1h\n"
+        + f"زمان گزارش: {_utc_time()}\n"
+        + "این گزارش فقط به‌دنبال گزارش Technical Ratings ارسال شده است؛ "
+        + "تغییر Impulse به‌تنهایی محرک ارسال نیست.\n\n"
         + impulse_status
     )
 
-    # Send the Technical Ratings report independently.
-    # This engine does not fetch, calculate, chart, or depend on
-    # Impulse MACD data or report generation.
-    send_signal_report(
-        direction=direction,
-        message=message,
-        images=[],
-    )
+    send_message(impulse_message)
 
-    # Update state only after successful delivery.
-    state["ratings"]["last_reported_direction"] = (
-        direction
-    )
-
-    save_state(state)
+    # Keep the live-status action after both related reports.
+    try:
+        send_manual_status_button()
+    except Exception:
+        logger.exception(
+            "Could not append the manual status button after paired reports"
+        )
 
     logger.info(
-        "Technical Ratings report successfully delivered"
+        "Impulse MACD follow-up report successfully delivered after Technical Ratings"
     )
 
 
