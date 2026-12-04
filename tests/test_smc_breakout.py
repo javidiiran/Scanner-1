@@ -83,3 +83,106 @@ def test_box_creation_candle_alone_never_triggers():
     )
 
     assert first_post_creation_breakout(bullish, candles) is None
+
+
+
+def test_altcoins_are_not_scanned_or_reported_without_btc_trigger(monkeypatch):
+    import threading
+    import services.smc_breakout as smc
+
+    scanned = []
+
+    def scan_symbol(symbol):
+        scanned.append(symbol)
+        return None
+
+    monkeypatch.setattr(smc, "_scan_symbol", scan_symbol)
+    monkeypatch.setattr(
+        smc,
+        "get_all_tradeable_symbols",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("Altcoin universe must not be fetched before BTC trigger")
+        ),
+    )
+    monkeypatch.setattr(
+        smc,
+        "send_message",
+        lambda message: (_ for _ in ()).throw(
+            AssertionError("No report may be sent without a BTC trigger")
+        ),
+    )
+
+    state = {
+        "smc": {
+            "cooldown_until": {},
+            "last_alerted_event": {},
+        }
+    }
+
+    smc.run_smc_breakout_engine(
+        state=state,
+        save_state=lambda current: None,
+        state_lock=threading.Lock(),
+    )
+
+    assert scanned == [smc.BTC_SYMBOL]
+
+
+def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkeypatch):
+    import threading
+    import services.smc_breakout as smc
+
+    scanned = []
+    sent_messages = []
+    saved_states = []
+
+    btc_event = {
+        "symbol": smc.BTC_SYMBOL,
+        "direction": "BUY",
+        "kind": "swing",
+        "bias": 1,
+        "low": 90.0,
+        "high": 100.0,
+        "close": 101.0,
+        "candle_time": 900_000,
+        "creation_time": 0,
+        "event_id": "btc-breakout-1",
+        "distance": 1.0,
+        "_chart_candles": [],
+        "_chart_boxes": [],
+    }
+
+    def scan_symbol(symbol):
+        scanned.append(symbol)
+        return btc_event if symbol == smc.BTC_SYMBOL else None
+
+    monkeypatch.setattr(smc, "_scan_symbol", scan_symbol)
+    monkeypatch.setattr(
+        smc,
+        "get_all_tradeable_symbols",
+        lambda: [smc.BTC_SYMBOL, "PF_ETHUSD"],
+    )
+    monkeypatch.setattr(smc, "get_candles", lambda **kwargs: [])
+    monkeypatch.setattr(smc, "_create_smc_50_candle_chart", lambda **kwargs: None)
+    monkeypatch.setattr(smc, "send_message", sent_messages.append)
+
+    state = {
+        "smc": {
+            "cooldown_until": {},
+            "last_alerted_event": {},
+        }
+    }
+
+    smc.run_smc_breakout_engine(
+        state=state,
+        save_state=lambda current: saved_states.append(dict(current["smc"])),
+        state_lock=threading.Lock(),
+    )
+
+    assert scanned[0] == smc.BTC_SYMBOL
+    assert "PF_ETHUSD" in scanned
+    assert len(sent_messages) == 1
+    assert smc.BTC_SYMBOL in state["smc"]["cooldown_until"]
+    assert "PF_ETHUSD" not in state["smc"]["cooldown_until"]
+    assert state["smc"]["last_alerted_event"][smc.BTC_SYMBOL] == "btc-breakout-1"
+    assert saved_states
