@@ -43,12 +43,13 @@ MACD_REPORT_SYMBOL_COUNT = 10
 # Technical Ratings engine
 # =========================
 
-# Only these three primary timeframes control report confirmation.
+# These four primary timeframes control report confirmation.
 # All other configured timeframes are display-only.
 RATINGS_TRIGGER_TIMEFRAMES = [
     "5m",
     "15m",
     "30m",
+    "1h",
 ]
 
 RATINGS_DISPLAY_TIMEFRAMES = [
