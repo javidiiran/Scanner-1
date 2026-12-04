@@ -28,7 +28,6 @@ from config import (
     HTTP_TIMEOUT,
     HTTP_RETRIES,
     USER_AGENT,
-    MACD_TIMEFRAME,
 )
 
 
@@ -381,25 +380,6 @@ def get_rating_candles(
     return get_candles(
         symbol=symbol,
         timeframe=timeframe,
-        limit=300,
-        closed_only=True,
-    )
-
-
-def get_macd_candles(
-    symbol: str = BTC_SYMBOL,
-) -> List[dict]:
-    """
-    Fetch a stable 300-candle closed MACD_TIMEFRAME history for Impulse MACD.
-
-    Charts crop this already-calculated series to their requested visible
-    window. They must never restart the recursive EMA/SMMA warm-up from
-    the first displayed candle.
-    """
-
-    return get_candles(
-        symbol=symbol,
-        timeframe=MACD_TIMEFRAME,
         limit=300,
         closed_only=True,
     )
