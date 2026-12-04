@@ -1,0 +1,618 @@
+"""
+Scanner 1 - Independent SMC Order-Block first-close breakout alerts.
+
+The LuxAlgo SMC Order Block extraction below is ported from the user's
+Scanner 10.3 implementation. FVGs are disabled. This module does not gate,
+modify, or contribute to the Technical Ratings engine.
+
+Only fully closed 15-minute Kraken Futures candles are evaluated.
+A breakout is eligible only on the first closed candle AFTER the box's
+creation candle: BUY closes above a valid bullish/blue box; SELL closes
+below a valid bearish/red box.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Callable, Optional
+
+from services.market_data import (
+    get_all_tradeable_symbols,
+    get_candles,
+)
+from services.telegram import send_message
+
+
+LOG = logging.getLogger("scanner1.smc")
+
+TF = "15m"
+INTERVAL_MS = 900_000
+CANDLE_LIMIT = 5000
+MIN_CANDLES = 220
+SMC_OB_ATR_LENGTH = 200
+SMC_INTERNAL_ENABLED = True
+SMC_SWING_ENABLED = True
+SMC_INTERNAL_LENGTH = 5
+SMC_SWING_LENGTH = 50
+SMC_OB_DISPLAY_COUNT = 5
+SMC_MAX_ACTIVE_OBS = 100
+SMC_SCAN_WORKERS = max(
+    2,
+    min(24, int(os.getenv("SMC_SCAN_WORKERS", "12"))),
+)
+SMC_ALERT_COOLDOWN_MS = 60 * 60 * 1000
+
+
+@dataclass(frozen=True)
+class Candle:
+    time: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+@dataclass
+class OrderBlock:
+    # Preserve LuxAlgo's raw parsedHighs/parsedLows order, including its
+    # deliberate high-volatility swap. Do not normalize these fields.
+    bar_high: float
+    bar_low: float
+    bias: int
+    source_index: int
+    created_index: int
+
+
+def true_ranges(candles: list[Candle]) -> list[float]:
+    values = []
+    for index, candle in enumerate(candles):
+        if index == 0:
+            values.append(candle.high - candle.low)
+        else:
+            previous_close = candles[index - 1].close
+            values.append(max(
+                candle.high - candle.low,
+                abs(candle.high - previous_close),
+                abs(candle.low - previous_close),
+            ))
+    return values
+
+
+def rma(values: list[float], length: int) -> list[Optional[float]]:
+    output: list[Optional[float]] = [None] * len(values)
+    if len(values) < length:
+        return output
+
+    current = sum(values[:length]) / length
+    output[length - 1] = current
+    for index in range(length, len(values)):
+        current = (
+            current * (length - 1) + values[index]
+        ) / length
+        output[index] = current
+    return output
+
+
+def pine_leg_values(
+    candles: list[Candle],
+    length: int,
+) -> list[int]:
+    """Port LuxAlgo's leg(size) pivot-state calculation on closed candles."""
+    count = len(candles)
+    legs = [0] * count
+    state = 0
+    highs = [candle.high for candle in candles]
+    lows = [candle.low for candle in candles]
+
+    for index in range(count):
+        if index >= length:
+            pivot_index = index - length
+            recent_high = max(highs[index - length + 1:index + 1])
+            recent_low = min(lows[index - length + 1:index + 1])
+            new_leg_high = highs[pivot_index] > recent_high
+            new_leg_low = lows[pivot_index] < recent_low
+
+            if new_leg_high:
+                state = 0
+            elif new_leg_low:
+                state = 1
+
+        legs[index] = state
+
+    return legs
+
+
+def pine_pivot_levels(
+    candles: list[Candle],
+    length: int,
+) -> tuple[list[Optional[float]], list[Optional[float]]]:
+    """Return current LuxAlgo pivot-high/low values on every chart bar."""
+    legs = pine_leg_values(candles, length)
+    highs = [candle.high for candle in candles]
+    lows = [candle.low for candle in candles]
+    output_high: list[Optional[float]] = [None] * len(candles)
+    output_low: list[Optional[float]] = [None] * len(candles)
+    pivot_high = None
+    pivot_low = None
+    previous_leg = legs[0] if legs else 0
+
+    for index in range(1, len(candles)):
+        if legs[index] != previous_leg:
+            candidate = index - length
+            if candidate >= 0:
+                if legs[index] == 1:
+                    pivot_low = lows[candidate]
+                else:
+                    pivot_high = highs[candidate]
+
+        previous_leg = legs[index]
+        output_high[index] = pivot_high
+        output_low[index] = pivot_low
+
+    if output_high:
+        output_high[0] = None
+        output_low[0] = None
+
+    return output_high, output_low
+
+
+def build_order_blocks(
+    candles: list[Candle],
+    length: int = SMC_INTERNAL_LENGTH,
+    kind: str = "internal",
+) -> list[tuple[str, OrderBlock]]:
+    """
+    Port Scanner 10.3 LuxAlgo structure gating, OB extraction, storage,
+    HIGHLOW mitigation and newest-five display selection.
+    """
+    count = len(candles)
+    if count < max(SMC_OB_ATR_LENGTH, length) + 2:
+        return []
+
+    atr = rma(true_ranges(candles), SMC_OB_ATR_LENGTH)
+    parsed_high = []
+    parsed_low = []
+
+    for index, candle in enumerate(candles):
+        high_volatility = (
+            atr[index] is not None
+            and (candle.high - candle.low) >= 2.0 * atr[index]
+        )
+        # LuxAlgo deliberately swaps these parsed values on high-volatility bars.
+        parsed_high.append(
+            candle.low if high_volatility else candle.high
+        )
+        parsed_low.append(
+            candle.high if high_volatility else candle.low
+        )
+
+    legs = pine_leg_values(candles, length)
+
+    if kind == "internal":
+        swing_high_levels, swing_low_levels = pine_pivot_levels(
+            candles,
+            SMC_SWING_LENGTH,
+        )
+    else:
+        swing_high_levels = swing_low_levels = None
+
+    pivot_high = None
+    pivot_low = None
+    pivot_high_index = -1
+    pivot_low_index = -1
+    pivot_high_crossed = False
+    pivot_low_crossed = False
+    active: list[OrderBlock] = []
+    previous_leg = legs[0]
+
+    for index in range(1, count):
+        if legs[index] != previous_leg:
+            candidate = index - length
+            if candidate >= 0:
+                if legs[index] == 1:
+                    pivot_low = candles[candidate].low
+                    pivot_low_index = candidate
+                    pivot_low_crossed = False
+                else:
+                    pivot_high = candles[candidate].high
+                    pivot_high_index = candidate
+                    pivot_high_crossed = False
+
+        previous_leg = legs[index]
+
+        # LuxAlgo's mandatory internal confluence gate:
+        # internal pivot must differ from current swing pivot.
+        high_extra = (
+            kind != "internal"
+            or (
+                pivot_high is not None
+                and swing_high_levels[index] is not None
+                and pivot_high != swing_high_levels[index]
+            )
+        )
+        low_extra = (
+            kind != "internal"
+            or (
+                pivot_low is not None
+                and swing_low_levels[index] is not None
+                and pivot_low != swing_low_levels[index]
+            )
+        )
+
+        # Structure break stores the extremal parsed candle from pivot bar
+        # up to (excluding) the current structure-break candle.
+        if (
+            high_extra
+            and pivot_high is not None
+            and not pivot_high_crossed
+            and candles[index - 1].close <= pivot_high
+            and candles[index].close > pivot_high
+        ):
+            pivot_high_crossed = True
+            if index > pivot_high_index:
+                source_index = min(
+                    range(max(0, pivot_high_index), index),
+                    key=lambda item: parsed_low[item],
+                )
+                active.insert(0, OrderBlock(
+                    parsed_high[source_index],
+                    parsed_low[source_index],
+                    1,
+                    source_index,
+                    index,
+                ))
+                if len(active) > SMC_MAX_ACTIVE_OBS:
+                    active.pop()
+
+        if (
+            low_extra
+            and pivot_low is not None
+            and not pivot_low_crossed
+            and candles[index - 1].close >= pivot_low
+            and candles[index].close < pivot_low
+        ):
+            pivot_low_crossed = True
+            if index > pivot_low_index:
+                source_index = max(
+                    range(max(0, pivot_low_index), index),
+                    key=lambda item: parsed_high[item],
+                )
+                active.insert(0, OrderBlock(
+                    parsed_high[source_index],
+                    parsed_low[source_index],
+                    -1,
+                    source_index,
+                    index,
+                ))
+                if len(active) > SMC_MAX_ACTIVE_OBS:
+                    active.pop()
+
+        # Scanner 10.3 HIGHLOW mitigation is strict and preserves raw fields.
+        survivors = []
+        for block in active:
+            invalid = (
+                block.bias == -1
+                and candles[index].high > block.bar_high
+            ) or (
+                block.bias == 1
+                and candles[index].low < block.bar_low
+            )
+            if not invalid:
+                survivors.append(block)
+        active = survivors
+
+    return [
+        (kind, block)
+        for block in active[:SMC_OB_DISPLAY_COUNT]
+    ]
+
+
+def build_all_smc_boxes(
+    candles: list[Candle],
+) -> list[tuple[str, OrderBlock]]:
+    """Build only the valid Internal and Swing OB boxes; FVG is disabled."""
+    boxes: list[tuple[str, OrderBlock]] = []
+
+    if SMC_INTERNAL_ENABLED:
+        boxes.extend(build_order_blocks(
+            candles,
+            SMC_INTERNAL_LENGTH,
+            "internal",
+        ))
+
+    if SMC_SWING_ENABLED:
+        boxes.extend(build_order_blocks(
+            candles,
+            SMC_SWING_LENGTH,
+            "swing",
+        ))
+
+    return boxes
+
+
+def ob_price_bounds(block: OrderBlock) -> tuple[float, float]:
+    """Geometric price interval, independent of LuxAlgo's raw field order."""
+    return (
+        min(block.bar_high, block.bar_low),
+        max(block.bar_high, block.bar_low),
+    )
+
+
+def first_post_creation_breakout(
+    block: OrderBlock,
+    candles: list[Candle],
+) -> Optional[tuple[int, str]]:
+    """
+    Return the first post-creation closed candle that closes beyond the box.
+
+    The box-creation candle is never eligible. The first breakout must also
+    be the latest closed candle in this scan cycle; older historical breaks
+    are not replayed as fresh alerts.
+    """
+    if not candles or block.created_index >= len(candles) - 1:
+        return None
+
+    low, high = ob_price_bounds(block)
+    for index in range(block.created_index + 1, len(candles)):
+        candle = candles[index]
+        if block.bias == 1 and candle.close > high:
+            return (index, "BUY")
+        if block.bias == -1 and candle.close < low:
+            return (index, "SELL")
+
+    return None
+
+
+def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
+    rows = get_candles(
+        symbol=symbol,
+        timeframe=TF,
+        limit=CANDLE_LIMIT,
+        closed_only=True,
+    )
+
+    candles = [
+        Candle(
+            time=int(row["time"]),
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+            volume=float(row.get("volume", 0.0) or 0.0),
+        )
+        for row in rows
+    ]
+
+    if len(candles) < MIN_CANDLES:
+        raise RuntimeError(
+            f"{symbol}: insufficient closed 15m candles ({len(candles)})"
+        )
+
+    now_ms = int(time.time() * 1000)
+    expected_latest = (
+        (now_ms // INTERVAL_MS) * INTERVAL_MS
+        - INTERVAL_MS
+    )
+    if expected_latest - candles[-1].time > INTERVAL_MS:
+        raise RuntimeError(
+            f"{symbol}: delayed 15m candles"
+        )
+
+    for previous, current in zip(candles, candles[1:]):
+        if current.time - previous.time != INTERVAL_MS:
+            raise RuntimeError(
+                f"{symbol}: 15m candle gap in SMC history"
+            )
+
+    return candles
+
+
+def _scan_symbol(symbol: str) -> Optional[dict]:
+    candles = _fetch_closed_15m_candles(symbol)
+    boxes = build_all_smc_boxes(candles)
+    if not boxes:
+        return None
+
+    latest_index = len(candles) - 1
+    latest_candle = candles[latest_index]
+    candidates = []
+
+    for kind, block in boxes:
+        breakout = first_post_creation_breakout(block, candles)
+        if breakout is None:
+            continue
+
+        breakout_index, direction = breakout
+        if breakout_index != latest_index:
+            continue
+
+        low, high = ob_price_bounds(block)
+        distance = (
+            latest_candle.close - high
+            if direction == "BUY"
+            else low - latest_candle.close
+        )
+        creation_time = candles[block.created_index].time
+        source_time = candles[block.source_index].time
+        event_id = (
+            f"{kind}:{block.bias}:{source_time}:"
+            f"{creation_time}:{latest_candle.time}"
+        )
+
+        candidates.append({
+            "symbol": symbol,
+            "direction": direction,
+            "kind": kind,
+            "bias": block.bias,
+            "low": low,
+            "high": high,
+            "close": latest_candle.close,
+            "candle_time": latest_candle.time,
+            "creation_time": creation_time,
+            "event_id": event_id,
+            "distance": distance,
+        })
+
+    if not candidates:
+        return None
+
+    # One event per symbol per cycle: nearest breakout boundary first,
+    # then the newest-created box if distances are equal.
+    candidates.sort(
+        key=lambda item: (
+            item["distance"],
+            -item["creation_time"],
+        )
+    )
+    return candidates[0]
+
+
+def _format_utc(timestamp_ms: int) -> str:
+    return datetime.fromtimestamp(
+        timestamp_ms / 1000,
+        tz=timezone.utc,
+    ).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _build_alert_message(events: list[dict]) -> str:
+    lines = [
+        "📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT",
+        "فقط کندل‌های بسته‌شده ۱۵ دقیقه‌ای",
+        "هشدار روی اولین بسته‌شدن بعد از تشکیل باکس معتبر",
+        "",
+    ]
+
+    for event in events:
+        is_buy = event["direction"] == "BUY"
+        marker = "🟢" if is_buy else "🔴"
+        box_color = (
+            "آبی / صعودی"
+            if is_buy
+            else "قرمز / نزولی"
+        )
+        box_kind = (
+            "Internal Order Block"
+            if event["kind"] == "internal"
+            else "Swing Order Block"
+        )
+
+        lines.extend([
+            f"{marker} {event['direction']} | {event['symbol']}",
+            f"نوع باکس: {box_kind} | رنگ: {box_color}",
+            f"محدوده باکس: {event['low']:.10g} تا {event['high']:.10g}",
+            f"قیمت بسته‌شدن کندل: {event['close']:.10g}",
+            f"زمان تشکیل باکس: {_format_utc(event['creation_time'])}",
+            f"زمان کندل شکست: {_format_utc(event['candle_time'])}",
+            "━━━━━━━━━━━━━━━━━━",
+        ])
+
+    return "\n".join(lines).strip()
+
+
+def run_smc_breakout_engine(
+    state: dict,
+    save_state: Callable[[dict], None],
+    state_lock,
+) -> None:
+    """
+    Scan all tradeable Kraken Futures contracts for first post-creation
+    15m OB breakouts. Each symbol has a shared BUY/SELL 60-minute cooldown,
+    started only after Telegram confirms delivery.
+    """
+    symbols = get_all_tradeable_symbols()
+    if not symbols:
+        raise RuntimeError(
+            "Kraken returned no tradeable Futures symbols for SMC scan"
+        )
+
+    now_ms = int(time.time() * 1000)
+    smc_state = state.setdefault("smc", {})
+    cooldowns = smc_state.setdefault("cooldown_until", {})
+    last_alerted = smc_state.setdefault("last_alerted_event", {})
+
+    eligible_symbols = [
+        symbol
+        for symbol in symbols
+        if int(cooldowns.get(symbol, 0) or 0) <= now_ms
+    ]
+
+    LOG.info(
+        "SMC 15m scan started: %d tradeable Futures symbols; %d outside cooldown",
+        len(symbols),
+        len(eligible_symbols),
+    )
+
+    events = []
+    failures = 0
+
+    with ThreadPoolExecutor(
+        max_workers=SMC_SCAN_WORKERS,
+        thread_name_prefix="scanner1-smc",
+    ) as executor:
+        futures = {
+            executor.submit(_scan_symbol, symbol): symbol
+            for symbol in eligible_symbols
+        }
+
+        for future in as_completed(futures):
+            symbol = futures[future]
+            try:
+                event = future.result()
+                if not event:
+                    continue
+
+                if last_alerted.get(symbol) == event["event_id"]:
+                    continue
+
+                events.append(event)
+
+            except Exception as exc:
+                failures += 1
+                LOG.warning(
+                    "SMC scan skipped %s: %s",
+                    symbol,
+                    exc,
+                )
+
+    LOG.info(
+        "SMC scan completed: %d/%d symbols checked; %d errors; %d new breakouts",
+        len(eligible_symbols) - failures,
+        len(eligible_symbols),
+        failures,
+        len(events),
+    )
+
+    if not events:
+        return
+
+    events.sort(key=lambda item: (item["direction"], item["symbol"]))
+    message = _build_alert_message(events)
+
+    # State and cooldown are updated only after Telegram confirms delivery.
+    send_message(message)
+
+    delivered_at = int(time.time() * 1000)
+    with state_lock:
+        smc_state = state.setdefault("smc", {})
+        cooldowns = smc_state.setdefault("cooldown_until", {})
+        last_alerted = smc_state.setdefault("last_alerted_event", {})
+
+        for event in events:
+            symbol = event["symbol"]
+            cooldowns[symbol] = (
+                delivered_at + SMC_ALERT_COOLDOWN_MS
+            )
+            last_alerted[symbol] = event["event_id"]
+
+        save_state(state)
+
+    LOG.info(
+        "SMC breakout report delivered for %d symbols; 60-minute per-symbol cooldown started",
+        len(events),
+    )
