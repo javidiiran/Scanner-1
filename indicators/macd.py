@@ -1,11 +1,8 @@
 
-"""
-Scanner 1 - MACD Indicators
+"""Scanner 1 - Standard MACD indicator utilities.
 
-Standard MACD functions are preserved.
-Impulse MACD follows the original LazyBear formula.
-
-Closed candles only.
+This module contains only the conventional MACD calculation and
+crossover detector. Impulse MACD is not part of Scanner 1.
 """
 
 from dataclasses import dataclass
