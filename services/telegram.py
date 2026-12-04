@@ -368,6 +368,7 @@ def send_ordered_images(
         raise ValueError("Image list is empty")
 
     results = []
+    failed_images = []
 
     for start in range(
         0,
@@ -378,13 +379,48 @@ def send_ordered_images(
             start:start + MAX_MEDIA_GROUP_SIZE
         ]
 
-        result = send_media_group(group)
-
-        results.append(result)
+        try:
+            result = send_media_group(group)
+            results.append(result)
+        except Exception:
+            logger.exception(
+                "Telegram media group failed for images %s-%s; "
+                "retrying each image separately",
+                start + 1,
+                start + len(group),
+            )
+            for item in group:
+                try:
+                    results.append(
+                        send_photo(
+                            image_path=item["path"],
+                            caption=item.get("caption"),
+                        )
+                    )
+                except Exception:
+                    failed_images.append(item.get("path", "<unknown>"))
+                    logger.exception(
+                        "Could not send report image individually: %s",
+                        item.get("path", "<unknown>"),
+                    )
 
         # Small delay between media groups.
         if start + MAX_MEDIA_GROUP_SIZE < len(image_items):
             time.sleep(1)
+
+    if failed_images:
+        logger.error(
+            "Telegram image delivery finished with %s failed image(s) "
+            "out of %s: %s",
+            len(failed_images),
+            len(image_items),
+            ", ".join(failed_images),
+        )
+
+    if not results:
+        raise TelegramError(
+            f"All {len(image_items)} report image(s) failed to send"
+        )
 
     return results
 
