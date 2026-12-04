@@ -1116,15 +1116,25 @@ def _get_btc_ratings() -> Dict[str, dict]:
     results = {}
 
     for timeframe in DISPLAY_TIMEFRAMES:
-        logger.info(
-            "BTC Technical Ratings: %s",
-            timeframe,
-        )
-
-        results[timeframe] = _fetch_ratings(
-            BTC_SYMBOL,
-            timeframe,
-        )
+        logger.info("BTC Technical Ratings: %s (internal calculation)", timeframe)
+        try:
+            result = _fetch_ratings(BTC_SYMBOL, timeframe)
+            results[timeframe] = result
+            logger.info(
+                "BTC Technical Ratings %s | MA=%+.3f (%s) | OSC=%+.3f (%s) | ALL=%+.3f (%s)",
+                timeframe,
+                result["ma_score"], result["ma_rating"],
+                result["oscillator_score"], result["oscillator_rating"],
+                result["overall_score"], result["all_rating"],
+            )
+        except Exception as exc:
+            # A report-only timeframe failure must not stop the independent
+            # BTC trigger timeframes from being calculated and reported.
+            logger.exception(
+                "BTC Technical Ratings calculation failed for %s; continuing other timeframes: %s",
+                timeframe, exc,
+            )
+            results[timeframe] = None
 
     return results
 
@@ -1149,6 +1159,10 @@ def _get_btc_confirmed_direction(
         result = btc_ratings.get(timeframe)
 
         if not result:
+            logger.warning(
+                "BTC Technical Ratings trigger unavailable for %s; cannot confirm direction",
+                timeframe,
+            )
             return None
 
         rating = result.get("all_rating")
