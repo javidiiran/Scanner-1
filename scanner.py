@@ -80,7 +80,11 @@ from services.market_data import (
 from services.telegram import (
     send_signal_report,
     send_engine_error,
+    send_message,
+    send_ordered_images,
 )
+
+from services.telegram_control import run_telegram_control_loop
 
 from reports.ratings_report import build_ratings_report
 
@@ -1124,6 +1128,225 @@ def run_ratings_engine(state: dict) -> None:
         "Technical Ratings report successfully delivered"
     )
 
+
+# ============================================================
+# MANUAL STATUS REPORT - read-only, independent of signal engines
+# ============================================================
+
+def _status_rating_text(result) -> str:
+    if not result:
+        return "در دسترس نیست"
+    rating = str(result.get("all_rating", "UNAVAILABLE")).replace("_", " ")
+    score = _safe_float(result.get("overall_score"))
+    return f"{rating} ({score:+.3f})" if score is not None else rating
+
+
+def send_manual_status_report() -> None:
+    """Recalculate and send the current status of both engines.
+
+    This path deliberately does NOT call run_macd_engine/run_ratings_engine,
+    does NOT call save_state, and does NOT modify any signal/report state.
+    """
+    logger.info("Manual current-status request received")
+    report_sections = [
+        "📊 SCANNER 1 | وضعیت فعلی دو موتور",
+        f"زمان بررسی: {_utc_time()}",
+        "این گزارش دستی و فقط جهت اطلاع است؛ هیچ state یا شرط سیگنالی تغییر نمی‌کند.",
+        "",
+    ]
+    image_items = []
+
+    # Engine 1 status: latest closed 30m BTC Impulse MACD + its full chart set.
+    try:
+        btc_candles = get_macd_candles(BTC_SYMBOL)
+        md, signal_line, histogram = _calculate_impulse_macd_core(
+            highs=[float(c["high"]) for c in btc_candles],
+            lows=[float(c["low"]) for c in btc_candles],
+            closes=[float(c["close"]) for c in btc_candles],
+            length_ma=34,
+            length_signal=9,
+        )
+        current_md = _safe_float(md[-1]) if len(md) else None
+        current_signal = _safe_float(signal_line[-1]) if len(signal_line) else None
+        current_histogram = _safe_float(histogram[-1]) if len(histogram) else None
+
+        valid_positions = get_impulse_macd_valid_positions(md, signal_line)
+        last_valid_direction = valid_positions[-1][1] if valid_positions else None
+        last_valid_index = valid_positions[-1][0] if valid_positions else None
+
+        if current_md is None or current_signal is None:
+            current_direction = "UNAVAILABLE"
+        elif current_md == 0.0 or current_md == current_signal:
+            current_direction = "NEUTRAL"
+        else:
+            current_direction = "BUY" if current_md > current_signal else "SELL"
+
+        current_time = btc_candles[-1].get("time")
+        last_valid_time = (
+            btc_candles[last_valid_index].get("time")
+            if last_valid_index is not None else None
+        )
+        report_sections.extend([
+            "━━━━━━━━━━━━━━━━━━",
+            "1️⃣ BTC IMPULSE MACD | 30m",
+            f"وضعیت کندل بسته‌شده فعلی: {current_direction}",
+            f"MD: {current_md:.8f}" if current_md is not None else "MD: unavailable",
+            f"Signal: {current_signal:.8f}" if current_signal is not None else "Signal: unavailable",
+            f"Histogram: {current_histogram:.8f}" if current_histogram is not None else "Histogram: unavailable",
+            f"زمان کندل بسته‌شده: {current_time}",
+            f"آخرین جهت معتبر غیرخنثی: {last_valid_direction or 'هنوز وجود ندارد'}",
+            f"زمان آخرین جهت معتبر: {last_valid_time or '—'}",
+        ])
+
+        # Use the current direction for chart titles. If neutral, use the
+        # last valid side only to choose the 24h ranking reference set.
+        ranking_direction = (
+            current_direction if current_direction in ("BUY", "SELL")
+            else last_valid_direction if last_valid_direction in ("BUY", "SELL")
+            else "BUY"
+        )
+        ranked = get_top_directional_symbols(
+            ranking_direction, count=MACD_REPORT_SYMBOL_COUNT
+        )
+        ranked_symbols = [
+            item["symbol"] for item in ranked
+            if item.get("symbol") and item["symbol"] not in (BTC_SYMBOL, XAUT_SYMBOL)
+        ]
+        ticker_map = get_ticker_map()
+        symbols = [BTC_SYMBOL]
+        xaut_available = XAUT_SYMBOL in ticker_map
+        if xaut_available:
+            symbols.append(XAUT_SYMBOL)
+        symbols.extend(ranked_symbols[:MACD_REPORT_SYMBOL_COUNT])
+
+        report_sections.append(
+            "مبنای انتخاب ۱۰ نماد نمودار: "
+            + (
+                f"رتبه‌بندی ۲۴ساعته {ranking_direction}"
+                if current_direction in ("BUY", "SELL")
+                else f"آخرین جهت معتبر {ranking_direction}"
+                if last_valid_direction in ("BUY", "SELL")
+                else "۱۰ نماد با بیشترین رشد ۲۴ساعته (صرفاً مرجع تصویری؛ MACD خنثی است)"
+            )
+        )
+        if not xaut_available:
+            report_sections.append("XAUT: داده بازار در دسترس نیست؛ نمودار آن حذف شد.")
+
+        candles_by_symbol = {}
+        for symbol in symbols:
+            candles_by_symbol[symbol] = (
+                btc_candles if symbol == BTC_SYMBOL else
+                get_candles(
+                    symbol=symbol, timeframe="30m",
+                    limit=300, closed_only=True,
+                )
+            )
+
+        image_items = _create_impulse_macd_report_charts(
+            symbols=symbols,
+            candles_by_symbol=candles_by_symbol,
+            direction=current_direction,
+        )
+        report_sections.append(
+            f"نمودارهای Impulse MACD آماده‌شده: {len(image_items)} تصویر "
+            f"(BTC، XAUT در صورت دسترسی و نمادهای رتبه‌بندی‌شده)."
+        )
+    except Exception as exc:
+        logger.exception("Manual Impulse MACD status calculation failed")
+        report_sections.extend([
+            "━━━━━━━━━━━━━━━━━━",
+            "1️⃣ BTC IMPULSE MACD | 30m",
+            f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
+        ])
+
+    # Engine 2 status: recalculate every display timeframe and full symbol table.
+    try:
+        btc_ratings = _get_btc_ratings()
+        confirmed_direction = _get_btc_confirmed_direction(btc_ratings)
+        five_minute = btc_ratings.get("5m") or {}
+        five_minute_direction = get_direction(five_minute.get("all_rating"))
+        ranking_direction = (
+            confirmed_direction if confirmed_direction in ("BUY", "SELL")
+            else five_minute_direction if five_minute_direction in ("BUY", "SELL")
+            else "BUY"
+        )
+
+        ranked = get_top_directional_symbols(
+            ranking_direction, count=RATINGS_REPORT_SYMBOL_COUNT
+        )
+        ranked_symbols = [
+            item["symbol"] for item in ranked
+            if item.get("symbol") and item["symbol"] != XAUT_SYMBOL
+        ]
+        ticker_map = get_ticker_map()
+        symbols = ([XAUT_SYMBOL] if XAUT_SYMBOL in ticker_map else []) + ranked_symbols
+
+        btc_normalized = _normalize_rating_map(btc_ratings)
+        ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
+
+        report_sections.extend([
+            "",
+            "━━━━━━━━━━━━━━━━━━",
+            "2️⃣ BTC TECHNICAL RATINGS",
+            f"وضعیت هم‌جهتی تایم‌فریم‌های اصلی (5m/15m/30m): {confirmed_direction or 'عدم هم‌جهتی / خنثی'}",
+            f"جهت 5m: {five_minute_direction}",
+        ])
+        for timeframe in DISPLAY_TIMEFRAMES:
+            result = btc_normalized.get(timeframe)
+            report_sections.append(
+                f"BTC {timeframe}: {_status_rating_text(result)}"
+            )
+
+        report_sections.extend([
+            "",
+            f"XAUT و نمادهای رتبه‌بندی‌شده بر مبنای {ranking_direction} "
+            "(رتبه‌بندی فقط برای انتخاب نمادهاست؛ وضعیت واقعی هر نماد جداگانه نمایش داده می‌شود):",
+        ])
+
+        for symbol in symbols:
+            report_sections.append(f"📌 {symbol}")
+            symbol_ratings = ratings_by_symbol.get(symbol, {})
+            for timeframe in DISPLAY_TIMEFRAMES:
+                report_sections.append(
+                    f"  {timeframe}: {_status_rating_text(symbol_ratings.get(timeframe))}"
+                )
+            changes = price_changes.get(symbol, {})
+            one_hour = _safe_float(changes.get("1h"))
+            daily = _safe_float(changes.get("24h"))
+            report_sections.append(
+                f"  تغییر 1h: {one_hour:+.2f}%" if one_hour is not None
+                else "  تغییر 1h: در دسترس نیست"
+            )
+            report_sections.append(
+                f"  تغییر 24h: {daily:+.2f}%" if daily is not None
+                else "  تغییر 24h: در دسترس نیست"
+            )
+    except Exception as exc:
+        logger.exception("Manual Technical Ratings status calculation failed")
+        report_sections.extend([
+            "",
+            "━━━━━━━━━━━━━━━━━━",
+            "2️⃣ BTC TECHNICAL RATINGS",
+            f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
+        ])
+
+    # Always send the text report even if one engine failed. Charts are sent
+    # afterward in the same order as the standard MACD report.
+    try:
+        send_message("\n".join(report_sections))
+        if image_items:
+            send_ordered_images(image_items)
+        logger.info("Manual current-status report delivery completed")
+    finally:
+        for item in image_items:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning("Could not remove temporary status chart: %s", path)
+
+
 # ============================================================
 # Independent engine execution
 # ============================================================
@@ -1240,6 +1463,15 @@ def run_forever() -> None:
     logger.info("=" * 60)
 
     workers = [
+        threading.Thread(
+            name="telegram-manual-status-control",
+            target=run_telegram_control_loop,
+            args=(
+                send_manual_status_report,
+                lambda: RUNNING and time.monotonic() < deadline,
+            ),
+            daemon=True,
+        ),
         threading.Thread(
             name="impulse-macd-engine",
             target=_run_engine_loop,
