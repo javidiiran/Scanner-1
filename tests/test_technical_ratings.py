@@ -173,7 +173,7 @@ def test_reports_only_on_complete_four_timeframe_reversals(monkeypatch):
     )
     monkeypatch.setattr(scanner, "build_ratings_report", lambda **kwargs: "TECHNICAL RATINGS BODY")
     monkeypatch.setattr(scanner, "send_message", sent_messages.append)
-    monkeypatch.setattr(scanner, "_create_btc_technical_images", lambda: [])
+    monkeypatch.setattr(scanner, "_create_report_chart_images", lambda symbols, direction: [])
     monkeypatch.setattr(scanner, "send_manual_status_button", lambda: None)
     monkeypatch.setattr(scanner, "save_state", lambda state: None)
 
