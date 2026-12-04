@@ -44,6 +44,10 @@ from services.market_data import (
     get_symbol_changes,
 )
 
+from services.smc_breakout import (
+    run_smc_breakout_engine as _run_smc_breakout_engine,
+)
+
 from services.telegram import (
     send_engine_error,
     send_message,
@@ -123,6 +127,10 @@ def _default_state() -> dict:
         "ratings": {
             "last_reported_direction": None,
         },
+        "smc": {
+            "cooldown_until": {},
+            "last_alerted_event": {},
+        },
     }
 
 
@@ -151,12 +159,16 @@ def load_state() -> dict:
 
         data.pop("macd", None)
 
-        for engine in ("ratings",):
+        for engine in ("ratings", "smc"):
             if not isinstance(data.get(engine), dict):
                 data[engine] = default[engine].copy()
             else:
                 for key, value in default[engine].items():
-                    data[engine].setdefault(key, value)
+                    if isinstance(value, dict):
+                        if not isinstance(data[engine].get(key), dict):
+                            data[engine][key] = {}
+                    else:
+                        data[engine].setdefault(key, value)
 
         data.setdefault("version", 1)
 
@@ -806,6 +818,19 @@ def _run_engine_safely(
 
 
 # ============================================================
+# SMC ORDER-BLOCK BREAKOUT ENGINE
+# ============================================================
+
+def run_smc_breakout_engine(state: dict) -> None:
+    """Independent 15m SMC first-close breakout alert engine."""
+    _run_smc_breakout_engine(
+        state=state,
+        save_state=save_state,
+        state_lock=STATE_LOCK,
+    )
+
+
+# ============================================================
 # Main scanner loop
 # ============================================================
 
@@ -897,6 +922,17 @@ def run_forever() -> None:
             args=(
                 "Technical Ratings",
                 run_ratings_engine,
+                state,
+                deadline,
+            ),
+            daemon=True,
+        ),
+        threading.Thread(
+            name="smc-order-block-breakout-engine",
+            target=_run_engine_loop,
+            args=(
+                "SMC Order-Block Breakout",
+                run_smc_breakout_engine,
                 state,
                 deadline,
             ),
