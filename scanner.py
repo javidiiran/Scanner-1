@@ -73,7 +73,7 @@ logging.basicConfig(
 
 logger = logging.getLogger("scanner1")
 
-# Protect atomic state-file writes when both engines report concurrently.
+# Protect atomic state-file writes.
 STATE_LOCK = threading.RLock()
 
 
@@ -685,7 +685,7 @@ def run_ratings_engine(state: dict) -> None:
 
 
 # ============================================================
-# MANUAL STATUS REPORT - read-only, independent of signal engines
+# MANUAL STATUS REPORT - Technical Ratings only
 # ============================================================
 
 def _status_rating_text(result) -> str:
@@ -766,7 +766,7 @@ def send_manual_status_report() -> None:
             "BTC TECHNICAL RATINGS",
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
-    send_message("\\n".join(report_sections))
+    send_message("\n".join(report_sections))
     try:
         send_manual_status_button()
     except Exception:
@@ -872,7 +872,7 @@ def run_forever() -> None:
     logger.info("BTC symbol: %s", BTC_SYMBOL)
     logger.info("XAUT symbol: %s", XAUT_SYMBOL)
     logger.info(
-        "Independent scan interval per engine: %s seconds",
+        "Scan interval: %s seconds",
         SCAN_INTERVAL_SECONDS,
     )
     logger.info(
