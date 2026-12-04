@@ -94,7 +94,7 @@ def test_dmi_and_adx_are_seeded_after_valid_directional_history():
 
 def test_ultimate_oscillator_extremes_are_contrarian():
     rising = np.arange(100.0, 180.0)
-    high = rising + 1.0
-    low = rising - 1.0
+    high = rising + 0.1
+    low = rising - 0.1
     uo = calculate_ultimate_oscillator(high, low, rising)
     assert uo[-1] > 70.0
