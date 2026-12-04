@@ -734,7 +734,7 @@ def _build_alert_message(
         "فهرست شامل تمام نمادهای واجد شرایط است؛ تعداد محدودیتی ندارد.",
         "فقط BTC مجوز ارسال گزارش و شروع کول‌داون ۶۰ دقیقه‌ای را دارد.",
     ])
-    return "\\n".join(lines).strip()
+    return "\n".join(lines).strip()
 
 
 def _attach_market_changes(events: list[dict]) -> None:
