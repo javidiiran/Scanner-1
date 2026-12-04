@@ -15,7 +15,7 @@ Independent engines:
    - 12 Impulse MACD charts.
 
 2. BTC Technical Ratings:
-   - Trigger: 5m + 15m + 30m only.
+   - Trigger: 5m + 15m + 30m + 1h; all four must agree.
    - All three must agree on BUY or SELL.
    - Other rating timeframes are display-only and never gate reports.
    - First aligned direction generates a report.
@@ -838,7 +838,7 @@ def run_macd_engine(state: dict) -> None:
 def _get_btc_ratings() -> Dict[str, dict]:
     """
     Calculate BTC ratings for every configured display timeframe.
-    Only 5m, 15m and 30m are used later for report confirmation.
+    5m, 15m, 30m and 1h are used for report confirmation.
     All other timeframes are informational/display-only.
     """
 
@@ -875,9 +875,9 @@ def _get_btc_confirmed_direction(
     Require agreement only across configured primary trigger timeframes.
 
     Scanner 1 uses exactly:
-    5m, 15m and 30m.
+    5m, 15m, 30m and 1h.
 
-    Ratings on 1h, 4h and 1d remain visible in the report but
+    Ratings on 4h and 1d remain visible in the report but
     cannot block or authorize a report.
 
     STRONG_BUY and BUY are treated as BUY.
@@ -1289,7 +1289,7 @@ def send_manual_status_report() -> None:
             "",
             "━━━━━━━━━━━━━━━━━━",
             "2️⃣ BTC TECHNICAL RATINGS",
-            f"وضعیت هم‌جهتی تایم‌فریم‌های اصلی (5m/15m/30m): {confirmed_direction or 'عدم هم‌جهتی / خنثی'}",
+            f"وضعیت هم‌جهتی تایم‌فریم‌های اصلی ({'/'.join(TRIGGER_TIMEFRAMES)}): {confirmed_direction or 'عدم هم‌جهتی / خنثی'}",
             f"جهت 5m: {five_minute_direction}",
         ])
         for timeframe in DISPLAY_TIMEFRAMES:
