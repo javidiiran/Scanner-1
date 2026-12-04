@@ -15,8 +15,9 @@ Independent engines:
    - 12 Impulse MACD charts.
 
 2. BTC Technical Ratings:
-   - Trigger: 5m + 15m + 30m + 1h.
-   - All four must agree on BUY or SELL.
+   - Trigger: 5m + 15m + 30m only.
+   - All three must agree on BUY or SELL.
+   - Other rating timeframes are display-only and never gate reports.
    - First aligned direction generates a report.
    - Further reports require a complete reversal.
    - Report includes six timeframes for BTC, XAUT and
@@ -755,7 +756,9 @@ def run_macd_engine(state: dict) -> None:
 
 def _get_btc_ratings() -> Dict[str, dict]:
     """
-    Calculate BTC ratings for all six display timeframes.
+    Calculate BTC ratings for every configured display timeframe.
+    Only 5m, 15m and 30m are used later for report confirmation.
+    All other timeframes are informational/display-only.
     """
 
     results = {}
@@ -788,10 +791,13 @@ def _get_btc_confirmed_direction(
     btc_ratings: Dict[str, dict],
 ) -> Optional[str]:
     """
-    Require all configured trigger timeframes to agree.
+    Require agreement only across configured primary trigger timeframes.
 
-    Scanner 1 configuration will use:
-    5m, 15m, 30m and 1h.
+    Scanner 1 uses exactly:
+    5m, 15m and 30m.
+
+    Ratings on 1h, 4h and 1d remain visible in the report but
+    cannot block or authorize a report.
 
     STRONG_BUY and BUY are treated as BUY.
     STRONG_SELL and SELL are treated as SELL.
