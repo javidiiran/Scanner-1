@@ -13,6 +13,7 @@ Public market data only. No trading or order execution.
 """
 
 import logging
+import math
 import time
 from typing import Dict, List, Optional
 
@@ -421,7 +422,7 @@ def get_24h_change(ticker: dict) -> float:
 
     change = float(value)
 
-    if change != change:
+    if not math.isfinite(change):
         raise ValueError(
             "Invalid change24h value"
         )
