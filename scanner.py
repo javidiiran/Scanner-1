@@ -1114,11 +1114,8 @@ def _run_engine_loop(
             state,
         )
 
-        # Schedule from this worker's own start time.
-        next_run = max(
-            cycle_start + SCAN_INTERVAL_SECONDS,
-            time.monotonic(),
-        )
+        # Keep a full interval after this engine's own cycle completes.
+        next_run = time.monotonic() + SCAN_INTERVAL_SECONDS
 
         while RUNNING and time.monotonic() < deadline:
             remaining = next_run - time.monotonic()
@@ -1212,8 +1209,10 @@ def run_forever() -> None:
             )
     finally:
         RUNNING = False
+        # Requests have finite HTTP timeouts/retries. Let each in-flight
+        # engine finish its current cycle and persist its own state.
         for worker in workers:
-            worker.join(timeout=10.0)
+            worker.join()
 
     total_runtime = time.monotonic() - start_monotonic
 
