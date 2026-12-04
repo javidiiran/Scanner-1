@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
+from config import BTC_SYMBOL
+
 from services.market_data import (
     get_all_tradeable_symbols,
     get_candles,
@@ -707,80 +709,110 @@ def run_smc_breakout_engine(
     state_lock,
 ) -> None:
     """
-    Scan all tradeable Kraken Futures contracts for first post-creation
-    15m OB breakouts. Each symbol has a shared BUY/SELL 60-minute cooldown,
-    started only after Telegram confirms delivery.
-    """
-    symbols = get_all_tradeable_symbols()
-    if not symbols:
-        raise RuntimeError(
-            "Kraken returned no tradeable Futures symbols for SMC scan"
-        )
+    BTC is the sole SMC alert trigger.
 
+    First scan BTC only. If BTC has no fresh first-close breakout, do not
+    scan altcoins and do not send a report. Once BTC triggers, scan the
+    remaining tradeable Futures symbols and include any simultaneous fresh
+    SMC breakouts in the same report. Altcoin events never authorize a report.
+
+    The shared 60-minute cooldown belongs to BTC only and starts after
+    successful Telegram delivery.
+    """
     now_ms = int(time.time() * 1000)
     smc_state = state.setdefault("smc", {})
     cooldowns = smc_state.setdefault("cooldown_until", {})
     last_alerted = smc_state.setdefault("last_alerted_event", {})
 
-    eligible_symbols = [
-        symbol
-        for symbol in symbols
-        if int(cooldowns.get(symbol, 0) or 0) <= now_ms
+    btc_cooldown_until = int(cooldowns.get(BTC_SYMBOL, 0) or 0)
+    if btc_cooldown_until > now_ms:
+        LOG.info(
+            "SMC BTC trigger is in cooldown for %d more seconds",
+            max(0, (btc_cooldown_until - now_ms) // 1000),
+        )
+        return
+
+    # BTC is always evaluated first and is the only report authorization.
+    try:
+        btc_event = _scan_symbol(BTC_SYMBOL)
+    except Exception as exc:
+        LOG.warning("SMC BTC trigger scan failed: %s", exc)
+        return
+
+    if not btc_event:
+        LOG.info("SMC BTC trigger not met; altcoin scan and report suppressed")
+        return
+
+    if last_alerted.get(BTC_SYMBOL) == btc_event["event_id"]:
+        LOG.info("SMC BTC breakout event was already reported; suppressing duplicate")
+        return
+
+    # Only after BTC has triggered do we discover and scan other contracts.
+    try:
+        symbols = get_all_tradeable_symbols()
+    except Exception:
+        LOG.exception("Could not retrieve tradeable symbols after BTC SMC trigger")
+        symbols = []
+
+    altcoin_symbols = [
+        symbol for symbol in symbols
+        if symbol and symbol != BTC_SYMBOL
     ]
 
     LOG.info(
-        "SMC 15m scan started: %d tradeable Futures symbols; %d outside cooldown",
-        len(symbols),
-        len(eligible_symbols),
+        "BTC SMC trigger confirmed (%s); scanning %d other Futures symbols",
+        btc_event["direction"],
+        len(altcoin_symbols),
     )
 
-    events = []
+    events = [btc_event]
     failures = 0
 
-    with ThreadPoolExecutor(
-        max_workers=SMC_SCAN_WORKERS,
-        thread_name_prefix="scanner1-smc",
-    ) as executor:
-        futures = {
-            executor.submit(_scan_symbol, symbol): symbol
-            for symbol in eligible_symbols
-        }
+    if altcoin_symbols:
+        with ThreadPoolExecutor(
+            max_workers=SMC_SCAN_WORKERS,
+            thread_name_prefix="scanner1-smc",
+        ) as executor:
+            futures = {
+                executor.submit(_scan_symbol, symbol): symbol
+                for symbol in altcoin_symbols
+            }
 
-        for future in as_completed(futures):
-            symbol = futures[future]
-            try:
-                event = future.result()
-                if not event:
-                    continue
-
-                if last_alerted.get(symbol) == event["event_id"]:
-                    continue
-
-                events.append(event)
-
-            except Exception as exc:
-                failures += 1
-                LOG.warning(
-                    "SMC scan skipped %s: %s",
-                    symbol,
-                    exc,
-                )
+            for future in as_completed(futures):
+                symbol = futures[future]
+                try:
+                    event = future.result()
+                    if event:
+                        # Altcoin breakouts enrich the BTC-authorized report;
+                        # they never trigger a report or receive trigger cooldown.
+                        events.append(event)
+                except Exception as exc:
+                    failures += 1
+                    LOG.warning(
+                        "SMC post-BTC scan skipped %s: %s",
+                        symbol,
+                        exc,
+                    )
 
     LOG.info(
-        "SMC scan completed: %d/%d symbols checked; %d errors; %d new breakouts",
-        len(eligible_symbols) - failures,
-        len(eligible_symbols),
+        "SMC post-BTC scan completed: BTC trigger confirmed; "
+        "%d/%d altcoins checked; %d errors; %d additional breakouts",
+        len(altcoin_symbols) - failures,
+        len(altcoin_symbols),
         failures,
-        len(events),
+        len(events) - 1,
     )
 
-    if not events:
-        return
+    events.sort(
+        key=lambda item: (
+            0 if item["symbol"] == BTC_SYMBOL else 1,
+            item["direction"],
+            item["symbol"],
+        )
+    )
 
-    events.sort(key=lambda item: (item["direction"], item["symbol"]))
-
-    # Render one chart per SMC event sequentially (50 closed 15m candles
-    # with only the currently valid Internal/Swing order blocks).
+    # Render one common price + valid SMC boxes + visual-only 1h Impulse
+    # chart for BTC and every altcoin breakout included in the report.
     for event in events:
         chart_candles = event.pop("_chart_candles", [])
         chart_boxes = event.pop("_chart_boxes", [])
@@ -799,12 +831,18 @@ def run_smc_breakout_engine(
                 impulse_candles=impulse_candles,
             )
         except Exception:
-            LOG.exception("Could not create 50-candle SMC chart for %s", event["symbol"])
+            LOG.exception(
+                "Could not create 50-candle SMC chart for %s",
+                event["symbol"],
+            )
             event["chart_path"] = None
 
     message = _build_alert_message(events)
+    message += (
+        "\\n\\nمحرک ارسال گزارش: شکست معتبر باکس SMC بیت‌کوین"
+        "\\nاسکن سایر ارزها فقط پس از تأیید رویداد BTC انجام شده است."
+    )
 
-    # Send the SMC text report and its 50-candle valid-order-block charts.
     image_items = [
         {
             "symbol": event["symbol"],
@@ -812,13 +850,16 @@ def run_smc_breakout_engine(
             "caption": (
                 f"{'🟢' if event['direction'] == 'BUY' else '🔴'} "
                 f"{event['direction']} | {event['symbol']} | "
-                "SMC OB | 15m | 50 candles"
+                "SMC OB | 15m | 50 candles + Impulse MACD 1h"
             ),
         }
         for event in events
         if event.get("chart_path") and os.path.isfile(event["chart_path"])
     ]
+
     try:
+        # The BTC event alone guarantees this report is sent, even when no
+        # altcoin has a simultaneous breakout or an altcoin scan fails.
         send_message(message)
         if image_items:
             send_ordered_images(image_items)
@@ -829,25 +870,25 @@ def run_smc_breakout_engine(
                 try:
                     os.remove(path)
                 except OSError:
-                    LOG.warning("Could not remove temporary SMC chart: %s", path)
+                    LOG.warning(
+                        "Could not remove temporary SMC chart: %s",
+                        path,
+                    )
 
-    # State and cooldown are updated only after Telegram confirms delivery.
+    # Only BTC owns the SMC trigger state and 60-minute cooldown.
     delivered_at = int(time.time() * 1000)
     with state_lock:
         smc_state = state.setdefault("smc", {})
         cooldowns = smc_state.setdefault("cooldown_until", {})
         last_alerted = smc_state.setdefault("last_alerted_event", {})
-
-        for event in events:
-            symbol = event["symbol"]
-            cooldowns[symbol] = (
-                delivered_at + SMC_ALERT_COOLDOWN_MS
-            )
-            last_alerted[symbol] = event["event_id"]
-
+        cooldowns[BTC_SYMBOL] = (
+            delivered_at + SMC_ALERT_COOLDOWN_MS
+        )
+        last_alerted[BTC_SYMBOL] = btc_event["event_id"]
         save_state(state)
 
     LOG.info(
-        "SMC breakout report delivered for %d symbols; 60-minute per-symbol cooldown started",
+        "BTC-authorized SMC report delivered with %d total breakout events; "
+        "BTC 60-minute cooldown started",
         len(events),
     )
