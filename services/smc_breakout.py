@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import time
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -25,7 +26,7 @@ from services.market_data import (
     get_all_tradeable_symbols,
     get_candles,
 )
-from services.telegram import send_message
+from services.telegram import send_message, send_ordered_images
 
 
 LOG = logging.getLogger("scanner1.smc")
@@ -413,6 +414,97 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
     return candles
 
 
+
+def _create_smc_50_candle_chart(
+    symbol: str,
+    candles: list[Candle],
+    boxes: list[tuple[str, OrderBlock]],
+    direction: str,
+) -> str:
+    """Render the latest 50 closed 15m candles with currently valid SMC OBs."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    visible_count = 50
+    start = max(0, len(candles) - visible_count)
+    visible = candles[start:]
+    if len(visible) < visible_count:
+        raise ValueError(f"{symbol}: fewer than 50 closed candles for SMC chart")
+
+    fig, ax = plt.subplots(figsize=(13, 7), dpi=130)
+    try:
+        for x, candle in enumerate(visible):
+            rising = candle.close >= candle.open
+            candle_color = "#159447" if rising else "#d93636"
+            ax.vlines(x, candle.low, candle.high, color=candle_color, linewidth=1.0, zorder=3)
+            body_low = min(candle.open, candle.close)
+            body_height = abs(candle.close - candle.open)
+            if body_height == 0:
+                body_height = max((candle.high - candle.low) * 0.002, 1e-12)
+            ax.add_patch(Rectangle(
+                (x - 0.32, body_low),
+                0.64,
+                body_height,
+                facecolor=candle_color,
+                edgecolor=candle_color,
+                linewidth=0.8,
+                zorder=4,
+            ))
+
+        for kind, block in boxes:
+            box_low, box_high = ob_price_bounds(block)
+            box_start = max(0, block.source_index - start)
+            if block.source_index >= len(candles):
+                continue
+            if block.created_index < start:
+                box_start = 0
+            elif block.created_index >= len(candles):
+                continue
+            box_color = "#1687ff" if block.bias == 1 else "#e53935"
+            kind_label = "Internal" if kind == "internal" else "Swing"
+            ax.add_patch(Rectangle(
+                (box_start - 0.35, box_low),
+                max(0.7, len(visible) - box_start - 0.3),
+                box_high - box_low,
+                facecolor=box_color,
+                edgecolor=box_color,
+                linewidth=1.2,
+                alpha=0.16,
+                zorder=1,
+            ))
+            ax.text(
+                box_start + 0.2,
+                box_high,
+                f"{kind_label} {'Bullish' if block.bias == 1 else 'Bearish'} OB",
+                fontsize=7,
+                color=box_color,
+                va="bottom",
+                zorder=5,
+            )
+
+        tick_positions = list(range(0, len(visible), 5))
+        tick_labels = [
+            datetime.fromtimestamp(visible[i].time / 1000, tz=timezone.utc).strftime("%m-%d %H:%M")
+            for i in tick_positions
+        ]
+        ax.set_xticks(tick_positions)
+        ax.set_xticklabels(tick_labels, rotation=35, ha="right")
+        ax.set_title(f"{symbol} | SMC Order Blocks | 15m | Last 50 closed candles | {direction}")
+        ax.set_xlabel("UTC time")
+        ax.set_ylabel("Price")
+        ax.grid(True, alpha=0.22)
+        fig.tight_layout()
+
+        descriptor, path = tempfile.mkstemp(prefix="scanner1_smc_50c_", suffix=".png")
+        os.close(descriptor)
+        fig.savefig(path, format="png", bbox_inches="tight")
+        return path
+    finally:
+        plt.close(fig)
+
+
 def _scan_symbol(symbol: str) -> Optional[dict]:
     candles = _fetch_closed_15m_candles(symbol)
     boxes = build_all_smc_boxes(candles)
@@ -470,7 +562,18 @@ def _scan_symbol(symbol: str) -> Optional[dict]:
             -item["creation_time"],
         )
     )
-    return candidates[0]
+    selected = candidates[0]
+    try:
+        selected["chart_path"] = _create_smc_50_candle_chart(
+            symbol=symbol,
+            candles=candles,
+            boxes=boxes,
+            direction=selected["direction"],
+        )
+    except Exception:
+        LOG.exception("Could not create 50-candle SMC chart for %s", symbol)
+        selected["chart_path"] = None
+    return selected
 
 
 def _format_utc(timestamp_ms: int) -> str:
@@ -594,9 +697,34 @@ def run_smc_breakout_engine(
     events.sort(key=lambda item: (item["direction"], item["symbol"]))
     message = _build_alert_message(events)
 
-    # State and cooldown are updated only after Telegram confirms delivery.
-    send_message(message)
+    # Send the SMC text report and its 50-candle valid-order-block charts.
+    image_items = [
+        {
+            "symbol": event["symbol"],
+            "path": event["chart_path"],
+            "caption": (
+                f"{'🟢' if event['direction'] == 'BUY' else '🔴'} "
+                f"{event['direction']} | {event['symbol']} | "
+                "SMC OB | 15m | 50 candles"
+            ),
+        }
+        for event in events
+        if event.get("chart_path") and os.path.isfile(event["chart_path"])
+    ]
+    try:
+        send_message(message)
+        if image_items:
+            send_ordered_images(image_items)
+    finally:
+        for item in image_items:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    LOG.warning("Could not remove temporary SMC chart: %s", path)
 
+    # State and cooldown are updated only after Telegram confirms delivery.
     delivered_at = int(time.time() * 1000)
     with state_lock:
         smc_state = state.setdefault("smc", {})
