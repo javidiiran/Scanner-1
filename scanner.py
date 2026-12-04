@@ -1209,10 +1209,13 @@ def run_forever() -> None:
             )
     finally:
         RUNNING = False
-        # Requests have finite HTTP timeouts/retries. Let each in-flight
-        # engine finish its current cycle and persist its own state.
+        # Allow in-flight requests to finish and persist state, while
+        # preserving the workflow's shutdown margin before its hard timeout.
+        join_deadline = time.monotonic() + 480.0
         for worker in workers:
-            worker.join()
+            worker.join(
+                timeout=max(0.0, join_deadline - time.monotonic())
+            )
 
     total_runtime = time.monotonic() - start_monotonic
 
