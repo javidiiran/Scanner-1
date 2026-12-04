@@ -669,167 +669,78 @@ def _get_ranked_symbols(
 # ENGINE 1 - IMPULSE MACD
 # ============================================================
 
-def run_macd_engine(state: dict) -> None:
+def _get_impulse_macd_current_status() -> str:
     """
-    Independent BTC 1h Impulse MACD crossover engine.
+    Return the current closed-candle BTC 1h Impulse MACD status.
 
-    Uses the official LazyBear Impulse MACD parameters:
-    lengthMA=34, lengthSignal=9.
-
-    The indicator function receives closed OHLC candles.
+    This is informational only. It never triggers a Telegram report.
     """
+    candles = get_macd_candles(BTC_SYMBOL)
 
-    logger.info(
-        "Impulse MACD engine: checking BTC 1h"
-    )
+    if not candles:
+        raise RuntimeError("No closed BTC 1h candles available for Impulse MACD")
 
-    candles = get_macd_candles(
-        BTC_SYMBOL
-    )
-
-    timestamps = [
-        candle["time"]
-        for candle in candles
-    ]
-
-    result = detect_impulse_macd_crossover(
-        candles=candles,
-        candle_timestamps=timestamps,
+    md, signal_line, histogram = _calculate_impulse_macd_core(
+        highs=[float(candle["high"]) for candle in candles],
+        lows=[float(candle["low"]) for candle in candles],
+        closes=[float(candle["close"]) for candle in candles],
         length_ma=34,
         length_signal=9,
     )
 
-    if result is None:
-        logger.info(
-            "Impulse MACD engine: no new confirmed crossover"
-        )
-        return
+    if not md or not signal_line or not histogram:
+        raise RuntimeError("Impulse MACD values are unavailable")
 
-    direction = result.direction
+    current_md = _safe_float(md[-1])
+    current_signal = _safe_float(signal_line[-1])
+    current_histogram = _safe_float(histogram[-1])
 
-    last_reported = state["macd"].get(
-        "last_reported_candle"
+    if current_md is None or current_signal is None:
+        current_direction = "UNAVAILABLE"
+    elif current_md == 0.0 or current_md == current_signal:
+        current_direction = "NEUTRAL"
+    else:
+        current_direction = "BUY" if current_md > current_signal else "SELL"
+
+    valid_positions = get_impulse_macd_valid_positions(md, signal_line)
+    last_valid_direction = valid_positions[-1][1] if valid_positions else None
+    last_valid_index = valid_positions[-1][0] if valid_positions else None
+    last_valid_time = (
+        candles[last_valid_index].get("time")
+        if last_valid_index is not None else None
     )
 
-    if (
-        last_reported is not None
-        and result.candle_timestamp <= int(last_reported)
-    ):
-        logger.info(
-            "Impulse MACD engine: crossover candle already processed"
-        )
-        return
+    current_time = candles[-1].get("time")
+
+    return "\n".join([
+        f"وضعیت کندل بسته‌شده فعلی: {current_direction}",
+        f"MD: {current_md:.8f}" if current_md is not None else "MD: unavailable",
+        f"Signal: {current_signal:.8f}" if current_signal is not None else "Signal: unavailable",
+        f"Histogram: {current_histogram:.8f}" if current_histogram is not None else "Histogram: unavailable",
+        f"زمان آخرین کندل بسته‌شده: {current_time}",
+        f"آخرین جهت معتبر غیرخنثی: {last_valid_direction or 'هنوز وجود ندارد'}",
+        f"زمان آخرین جهت معتبر: {last_valid_time or '—'}",
+        "نکته: وضعیت Impulse صرفاً اطلاعاتی است و در شرط ارسال گزارش دخالت ندارد.",
+    ])
+
+
+def run_macd_engine(state: dict) -> None:
+    """
+    Independent BTC 1h Impulse MACD status engine.
+
+    Calculates the current status from closed candles and writes it to the
+    scanner log only. Impulse MACD never sends or triggers a Telegram report.
+    Its current status is included in reports triggered by BTC Technical
+    Ratings.
+    """
+    logger.info("Impulse MACD status engine: checking BTC 1h")
+
+    status = _get_impulse_macd_current_status()
 
     logger.info(
-        "Impulse MACD crossover detected: %s | candle=%s",
-        direction,
-        result.candle_timestamp,
+        "Impulse MACD current status (informational only):\n%s",
+        status,
     )
-
-    ranked_symbols = _get_ranked_symbols(
-        direction,
-        MACD_REPORT_SYMBOL_COUNT,
-    )
-
-    symbols = [
-        BTC_SYMBOL,
-        XAUT_SYMBOL,
-        *ranked_symbols,
-    ]
-
-    if len(symbols) != 12:
-        raise RuntimeError(
-            "MACD report must contain exactly 12 symbols"
-        )
-
-    if len(set(symbols)) != 12:
-        raise RuntimeError(
-            "MACD report contains duplicate symbols"
-        )
-
-    ticker_map = get_ticker_map()
-
-    if XAUT_SYMBOL not in ticker_map:
-        raise RuntimeError(
-            "XAUT ticker unavailable; MACD report not sent"
-        )
-
-    candles_by_symbol = {}
-
-    for symbol in symbols:
-        logger.info(
-            "Impulse MACD chart data: %s",
-            symbol,
-        )
-
-        # Use the same 300-candle warm-up depth for every chart.
-        # The renderer crops the visible window after calculation.
-        candles_by_symbol[symbol] = get_candles(
-            symbol=symbol,
-            timeframe=MACD_TIMEFRAME,
-            limit=300,
-            closed_only=True,
-        )
-
-    image_items = []
-
-    try:
-        image_items = _create_impulse_macd_report_charts(
-            symbols=symbols,
-            candles_by_symbol=candles_by_symbol,
-            direction=direction,
-        )
-
-        message = (
-            f"{'🟢' if direction == 'BUY' else '🔴'} "
-            f"SCANNER 1 | BTC IMPULSE MACD 1h\n\n"
-            f"BTC: {BTC_SYMBOL}\n"
-            f"Direction: {direction}\n"
-            f"Confirmed closed candle: "
-            f"{result.candle_timestamp}\n\n"
-            f"Impulse MACD (MD): {result.macd:.8f}\n"
-            f"Signal: {result.signal:.8f}\n"
-            f"Histogram: {result.histogram:.8f}\n\n"
-            f"Previous MD: {result.previous_macd:.8f}\n"
-            f"Previous Signal: {result.previous_signal:.8f}\n\n"
-            f"Report time: {_utc_time()}\n\n"
-            f"Images: BTC + XAUT + 10 ranked symbols\n"
-            f"Ranking: 24-hour percentage change\n"
-            f"Source: Kraken Futures"
-        )
-
-        send_signal_report(
-            direction=direction,
-            message=message,
-            images=image_items,
-        )
-
-        state["macd"]["last_reported_candle"] = (
-            result.candle_timestamp
-        )
-
-        state["macd"]["last_reported_direction"] = (
-            direction
-        )
-
-        save_state(state)
-
-        logger.info(
-            "Impulse MACD report successfully delivered"
-        )
-
-    finally:
-        for item in image_items:
-            path = item.get("path")
-
-            if path and os.path.isfile(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    logger.warning(
-                        "Could not remove temporary chart: %s",
-                        path,
-                    )
 
 
 # ============================================================
@@ -1108,6 +1019,26 @@ def run_ratings_engine(state: dict) -> None:
         + "\n\nتأیید جهت بیت‌کوین:\n"
         + trigger_summary
         + f"\n\nزمان گزارش: {_utc_time()}"
+    )
+
+    # Impulse MACD is report-only information. Its state never gates
+    # Technical Ratings report eligibility or direction.
+    try:
+        impulse_status = _get_impulse_macd_current_status()
+    except Exception as exc:
+        logger.exception(
+            "Could not retrieve current Impulse MACD status for Technical Ratings report"
+        )
+        impulse_status = (
+            "وضعیت فعلی Impulse MACD در دسترس نیست: "
+            + str(exc)[:500]
+        )
+
+    message = (
+        message
+        + "\n\n━━━━━━━━━━━━━━━━━━\n"
+        + "وضعیت فعلی موتور BTC Impulse MACD | 1h:\n"
+        + impulse_status
     )
 
     # Send the Technical Ratings report independently.
