@@ -707,16 +707,47 @@ def _status_rating_text(result) -> str:
 def send_manual_status_report() -> None:
     """Send a read-only manual snapshot of Technical Ratings only."""
     logger.info("Manual Technical Ratings status request received")
-    report_sections = [
-        "📊 SCANNER 1 | وضعیت فعلی BTC TECHNICAL RATINGS",
-        f"زمان بررسی: {_utc_time()}",
-        "این گزارش دستی و فقط جهت اطلاع است؛ هیچ state یا شرط سیگنالی تغییر نمی‌کند.",
-        "",
-    ]
+    report_sections = []
     try:
         btc_ratings = _get_btc_ratings()
         confirmed_direction = _get_btc_confirmed_direction(btc_ratings)
         five_minute = btc_ratings.get("5m") or {}
+
+        # BTC headline: four-timeframe consensus plus BTC-only price changes.
+        btc_one_hour_change = None
+        btc_daily_change = None
+        try:
+            btc_5m_candles = get_rating_candles(BTC_SYMBOL, "5m")
+            btc_one_hour_change = _get_1h_change_from_5m(btc_5m_candles)
+        except Exception:
+            logger.exception("Could not calculate BTC 1-hour price change")
+        try:
+            btc_daily_change = _get_24h_change_map().get(BTC_SYMBOL)
+        except Exception:
+            logger.exception("Could not retrieve BTC 24-hour price change")
+
+        if confirmed_direction == "BUY":
+            btc_headline = "🟢 BTC BUY"
+        elif confirmed_direction == "SELL":
+            btc_headline = "🔴 BTC SELL"
+        else:
+            btc_headline = "⚪ BTC NO SIGNAL (عدم هم‌جهتی چهار تایم‌فریم)"
+
+        one_hour_text = (
+            f"{btc_one_hour_change:+.2f}%"
+            if btc_one_hour_change is not None else "N/A"
+        )
+        daily_text = (
+            f"{btc_daily_change:+.2f}%"
+            if btc_daily_change is not None else "N/A"
+        )
+        report_sections.extend([
+            f"{btc_headline} | تغییر 1h: {one_hour_text} | تغییر 24h: {daily_text}",
+            "📊 SCANNER 1 | وضعیت فعلی BTC TECHNICAL RATINGS",
+            f"زمان بررسی: {_utc_time()}",
+            "این گزارش دستی و فقط جهت اطلاع است؛ هیچ state یا شرط سیگنالی تغییر نمی‌کند.",
+            "",
+        ])
         five_minute_direction = get_direction(five_minute.get("all_rating"))
         ranking_direction = (
             confirmed_direction if confirmed_direction in ("BUY", "SELL")
