@@ -600,7 +600,7 @@ def _create_impulse_macd_report_charts(
                 "symbol": symbol,
                 "path": chart_path,
                 "caption": (
-                    f"{'🟢' if direction == 'BUY' else '🔴'} "
+                    f"{'🟢' if direction == 'BUY' else '🔴' if direction == 'SELL' else '⚪'} "
                     f"{direction} | {symbol} | "
                     "Impulse MACD 30m"
                 ),
