@@ -22,7 +22,6 @@ Independent engines:
    - Further reports require a complete reversal.
    - Report includes six timeframes for BTC, XAUT and
      the ten directional daily movers.
-   - Also attaches BTC 30m Impulse MACD chart with 50 candles.
 
 Runtime:
    - First cycle starts immediately.
@@ -41,6 +40,7 @@ import signal
 import sys
 import time
 import tempfile
+import threading
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -100,6 +100,9 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger("scanner1")
+
+# Protect atomic state-file writes when both engines report concurrently.
+STATE_LOCK = threading.RLock()
 
 
 # ============================================================
@@ -214,25 +217,26 @@ def save_state(state: dict) -> None:
 
     temporary_path = STATE_FILE + ".tmp"
 
-    with open(
-        temporary_path,
-        "w",
-        encoding="utf-8",
-    ) as file:
-        json.dump(
-            state,
-            file,
-            ensure_ascii=False,
-            indent=2,
+    with STATE_LOCK:
+        with open(
+            temporary_path,
+            "w",
+            encoding="utf-8",
+        ) as file:
+            json.dump(
+                state,
+                file,
+                ensure_ascii=False,
+                indent=2,
+            )
+
+            file.flush()
+            os.fsync(file.fileno())
+
+        os.replace(
+            temporary_path,
+            STATE_FILE,
         )
-
-        file.flush()
-        os.fsync(file.fileno())
-
-    os.replace(
-        temporary_path,
-        STATE_FILE,
-    )
 
 
 # ============================================================
@@ -682,10 +686,12 @@ def run_macd_engine(state: dict) -> None:
             symbol,
         )
 
+        # Use the same 300-candle warm-up depth for every chart.
+        # The renderer crops the visible window after calculation.
         candles_by_symbol[symbol] = get_candles(
             symbol=symbol,
             timeframe="30m",
-            limit=100,
+            limit=300,
             closed_only=True,
         )
 
@@ -931,12 +937,10 @@ def run_ratings_engine(state: dict) -> None:
     Independent BTC Technical Ratings engine.
 
     On every valid initial alignment or complete reversal,
-    send the normal ratings report together with one BTC
-    30m Impulse MACD chart containing the latest 50
-    closed candles.
+    send its own text-only Technical Ratings report.
 
-    This attachment does not change the independent
-    Impulse MACD crossover engine or its reporting conditions.
+    No Impulse MACD data, calculations, charts, state,
+    or report conditions are used by this engine.
     """
 
     logger.info(
@@ -1089,16 +1093,51 @@ def _run_engine_safely(
 # Main scanner loop
 # ============================================================
 
+def _run_engine_loop(
+    engine_name: str,
+    engine_function,
+    state: dict,
+    deadline: float,
+) -> None:
+    """
+    Run one engine on its own independent cadence.
+
+    A slow or failing engine cannot delay the other engine.
+    Each worker is single-threaded, so it never overlaps itself.
+    """
+    while RUNNING and time.monotonic() < deadline:
+        cycle_start = time.monotonic()
+
+        _run_engine_safely(
+            engine_name,
+            engine_function,
+            state,
+        )
+
+        # Schedule from this worker's own start time.
+        next_run = max(
+            cycle_start + SCAN_INTERVAL_SECONDS,
+            time.monotonic(),
+        )
+
+        while RUNNING and time.monotonic() < deadline:
+            remaining = next_run - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 1.0))
+
+
 def run_forever() -> None:
     """
-    Continuous scanner loop.
+    Continuous scanner with two fully independent workers.
 
-    - First cycle starts immediately.
-    - Next cycle starts after the configured interval.
-    - No overlapping cycles.
-    - Each engine is isolated from the other.
-    - Stops cleanly after MAX_RUNTIME_SECONDS.
+    - Both engines start immediately.
+    - Each engine owns its own scan cadence.
+    - A slow/failing engine does not block the other.
+    - No overlapping runs within the same engine.
+    - Both stop cleanly at the runtime deadline.
     """
+    global RUNNING
 
     if SCAN_INTERVAL_SECONDS < 10:
         raise ValueError(
@@ -1119,88 +1158,64 @@ def run_forever() -> None:
     logger.info("Scanner 1 started")
     logger.info("BTC symbol: %s", BTC_SYMBOL)
     logger.info("XAUT symbol: %s", XAUT_SYMBOL)
-
     logger.info(
-        "Scan interval: %s seconds",
+        "Independent scan interval per engine: %s seconds",
         SCAN_INTERVAL_SECONDS,
     )
-
     logger.info(
         "Maximum runtime: %s seconds (%.1f minutes)",
         MAX_RUNTIME_SECONDS,
         MAX_RUNTIME_SECONDS / 60,
     )
-
-    logger.info("MACD engine: BTC 30m Impulse MACD")
-
+    logger.info("Engine 1: BTC 30m Impulse MACD")
     logger.info(
-        "Technical Ratings trigger: %s",
+        "Engine 2: BTC Technical Ratings trigger %s",
         ", ".join(TRIGGER_TIMEFRAMES),
     )
-
     logger.info("=" * 60)
 
-    while RUNNING and time.monotonic() < deadline:
-        cycle_start = time.monotonic()
-
-        logger.info(
-            "Starting new scan cycle"
-        )
-
-        # Engine 1: Impulse MACD
-        _run_engine_safely(
-            "Impulse MACD 30m",
-            run_macd_engine,
-            state,
-        )
-
-        # Do not start another engine after the deadline
-        # or after receiving a shutdown signal.
-        if (
-            RUNNING
-            and time.monotonic() < deadline
-        ):
-            _run_engine_safely(
+    workers = [
+        threading.Thread(
+            name="impulse-macd-engine",
+            target=_run_engine_loop,
+            args=(
+                "Impulse MACD 30m",
+                run_macd_engine,
+                state,
+                deadline,
+            ),
+            daemon=True,
+        ),
+        threading.Thread(
+            name="technical-ratings-engine",
+            target=_run_engine_loop,
+            args=(
                 "Technical Ratings",
                 run_ratings_engine,
                 state,
+                deadline,
+            ),
+            daemon=True,
+        ),
+    ]
+
+    for worker in workers:
+        worker.start()
+
+    try:
+        while RUNNING and time.monotonic() < deadline:
+            time.sleep(
+                min(
+                    1.0,
+                    max(0.0, deadline - time.monotonic()),
+                )
             )
+    finally:
+        RUNNING = False
+        for worker in workers:
+            worker.join(timeout=10.0)
 
-        elapsed = time.monotonic() - cycle_start
-
-        remaining_scan = max(
-            0.0,
-            SCAN_INTERVAL_SECONDS - elapsed,
-        )
-
-        remaining_runtime = max(
-            0.0,
-            deadline - time.monotonic(),
-        )
-
-        sleep_duration = min(
-            remaining_scan,
-            remaining_runtime,
-        )
-
-        logger.info(
-            "Cycle completed in %.1f seconds; "
-            "next cycle in %.1f seconds",
-            elapsed,
-            sleep_duration,
-        )
-
-        # Interruptible sleep.
-        while RUNNING and sleep_duration > 0:
-            step = min(sleep_duration, 1.0)
-
-            time.sleep(step)
-
-            sleep_duration -= step
-
-    total_runtime = (
-        time.monotonic() - start_monotonic
-    )
+    total_runtime = time.monotonic() - start_monotonic
 
     if total_runtime >= MAX_RUNTIME_SECONDS:
         logger.info(
@@ -1208,8 +1223,17 @@ def run_forever() -> None:
             total_runtime / 60,
         )
 
+    still_alive = [
+        worker.name for worker in workers if worker.is_alive()
+    ]
+    if still_alive:
+        logger.warning(
+            "Engine workers still stopping after join timeout: %s",
+            ", ".join(still_alive),
+        )
+
     logger.info(
-        "Scanner 1 stopped cleanly after %.1f minutes",
+        "Scanner 1 stopped after %.1f minutes",
         total_runtime / 60,
     )
 
