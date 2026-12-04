@@ -1,5 +1,5 @@
 """
-Scanner 1 - Internal Technical Ratings engine (Scanner 7.95 model)
+Scanner 1 - Internal Technical Ratings engine
 
 26 components:
     15 Moving Average votes
@@ -849,8 +849,8 @@ def calculate_technical_ratings(
         np.mean(list(oscillator_votes.values()))
     )
 
-    # TradingView All rating:
-    # Average of MA rating and Oscillator rating.
+    # Scanner 1 All rating: equal-weight average of the two independently
+    # calculated local summaries (MA and Oscillator). No external rating feed.
     overall_score = (
         ma_score + oscillator_score
     ) / 2.0
