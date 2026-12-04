@@ -82,6 +82,7 @@ from services.telegram import (
     send_engine_error,
     send_message,
     send_ordered_images,
+    send_manual_status_button,
 )
 
 from services.telegram_control import run_telegram_control_loop
@@ -1336,6 +1337,12 @@ def send_manual_status_report() -> None:
         send_message("\n".join(report_sections))
         if image_items:
             send_ordered_images(image_items)
+        try:
+            send_manual_status_button()
+        except Exception:
+            logger.exception(
+                "Could not append the live-status button after manual report"
+            )
         logger.info("Manual current-status report delivery completed")
     finally:
         for item in image_items:
