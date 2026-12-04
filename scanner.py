@@ -1205,14 +1205,36 @@ def send_manual_status_report() -> None:
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
     try:
+        # The text report is the primary deliverable and is sent independently
+        # of chart creation or image-upload failures.
         send_message("\n".join(report_sections))
+        logger.info("Manual Technical Ratings text report sent")
+    except Exception:
+        logger.exception("Could not send manual Technical Ratings text report")
+
+    try:
         if image_items:
             send_ordered_images(image_items)
-        try:
-            send_manual_status_button()
-        except Exception:
-            logger.exception("Could not append the live-status button after manual report")
-        logger.info("Manual Technical Ratings status report delivery completed")
+            logger.info(
+                "Manual Technical Ratings chart delivery completed: %s/%s images",
+                len(image_items),
+                len(image_items),
+            )
+        else:
+            logger.error(
+                "Manual Technical Ratings report has no chart images to send"
+            )
+    except Exception:
+        logger.exception(
+            "Could not deliver manual Technical Ratings chart images "
+            "(%s images were generated)",
+            len(image_items),
+        )
+
+    try:
+        send_manual_status_button()
+    except Exception:
+        logger.exception("Could not append the live-status button after manual report")
     finally:
         for item in image_items:
             path = item.get("path")
