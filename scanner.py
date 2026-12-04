@@ -1096,6 +1096,8 @@ def send_manual_status_report() -> None:
     logger.info("Manual Technical Ratings status request received")
     report_sections = []
     image_items = []
+    ranking_direction = "BUY"
+    chart_symbols = [BTC_SYMBOL, XAUT_SYMBOL]
 
     # Charts are generated after the 12 report symbols are selected.
     try:
@@ -1157,10 +1159,6 @@ def send_manual_status_report() -> None:
         # Manual status always includes BTC + XAUT + ten ranked symbols.
         # The same combined chart format is used in manual and automatic reports.
         chart_symbols = [BTC_SYMBOL, XAUT_SYMBOL, *ranked_symbols]
-        image_items = _create_report_chart_images(
-            chart_symbols,
-            ranking_direction,
-        )
 
         btc_normalized = _normalize_rating_map(btc_ratings)
         ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
@@ -1204,13 +1202,24 @@ def send_manual_status_report() -> None:
             "BTC TECHNICAL RATINGS",
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
+    # Send the complete text before spending time on any chart requests.
     try:
-        # The text report is the primary deliverable and is sent independently
-        # of chart creation or image-upload failures.
         send_message("\n".join(report_sections))
         logger.info("Manual Technical Ratings text report sent")
     except Exception:
         logger.exception("Could not send manual Technical Ratings text report")
+
+    # Chart creation starts only after the text delivery attempt. Each symbol
+    # is isolated inside _create_report_chart_images, so one bad chart cannot
+    # stop the remaining symbols.
+    try:
+        image_items = _create_report_chart_images(
+            chart_symbols,
+            ranking_direction,
+        )
+    except Exception:
+        logger.exception("Manual report chart generation failed unexpectedly")
+        image_items = []
 
     try:
         if image_items:
