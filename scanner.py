@@ -129,7 +129,7 @@ def _default_state() -> dict:
 
 def load_state() -> dict:
     """
-    Load persistent engine state.
+    Load persistent Scanner 1 state.
 
     Invalid or missing state starts with defaults.
     """
@@ -375,10 +375,7 @@ def _get_ranked_symbols(
 
 
 # ============================================================
-# ENGINE - TECHNICAL RATINGS
-# ============================================================
-# ============================================================
-# ENGINE 2 - TECHNICAL RATINGS
+# TECHNICAL RATINGS ENGINE
 # ============================================================
 
 def _get_btc_ratings() -> Dict[str, dict]:
@@ -557,8 +554,8 @@ def run_ratings_engine(state: dict) -> None:
     """
     Independent BTC Technical Ratings engine.
 
-    On every valid initial alignment or complete reversal,
-    send its own text-only Technical Ratings report.
+    Send a report only after all four trigger timeframes
+    completely reverse from BUY to SELL or from SELL to BUY.
 
     The report depends only on BTC Technical Ratings.
     """
@@ -775,7 +772,7 @@ def send_manual_status_report() -> None:
 
 
 # ============================================================
-# Independent engine execution
+# Scanner execution
 # ============================================================
 
 def _run_engine_safely(
@@ -784,8 +781,8 @@ def _run_engine_safely(
     state: dict,
 ) -> None:
     """
-    An engine failure must never prevent the other engine
-    from running in the same scan cycle.
+    A failed scan cycle is logged and reported without stopping
+    the continuous scanner loop.
     """
 
     try:
@@ -820,10 +817,9 @@ def _run_engine_loop(
     deadline: float,
 ) -> None:
     """
-    Run one engine on its own independent cadence.
+    Run the Technical Ratings scanner on a fixed cadence.
 
-    A slow or failing engine cannot delay the other engine.
-    Each worker is single-threaded, so it never overlaps itself.
+    Each cycle completes before the next cycle starts, so runs never overlap.
     """
     while RUNNING and time.monotonic() < deadline:
         _run_engine_safely(
@@ -832,7 +828,7 @@ def _run_engine_loop(
             state,
         )
 
-        # Keep a full interval after this engine's own cycle completes.
+        # Keep a full interval after this scan cycle completes.
         next_run = time.monotonic() + SCAN_INTERVAL_SECONDS
 
         while RUNNING and time.monotonic() < deadline:
