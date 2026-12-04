@@ -55,5 +55,7 @@ def test_rating_threshold_boundaries():
     assert classify_rating(0.50001) == "STRONG_BUY"
     assert classify_rating(0.5) == "BUY"
     assert classify_rating(0.1) == "NEUTRAL"
-    assert classify_rating(-0.1) == "SELL"
+    assert classify_rating(-0.1) == "NEUTRAL"
+    assert classify_rating(-0.10001) == "SELL"
+    assert classify_rating(-0.5) == "SELL"
     assert classify_rating(-0.50001) == "STRONG_SELL"
