@@ -437,6 +437,74 @@ def _create_impulse_macd_chart(
             linewidth=1.6,
         )
 
+        # Visually identify the two explicitly neutral states:
+        # MD == 0 is LazyBear's in-range neutral state;
+        # MD == Signal is the scanner's exact equal-line neutral state.
+        visible_zero = np.isfinite(visible_md) & (visible_md == 0.0)
+        visible_equal = (
+            np.isfinite(visible_md)
+            & np.isfinite(visible_signal)
+            & (visible_md == visible_signal)
+        )
+
+        def _shade_neutral_runs(mask, color, label):
+            positions = np.flatnonzero(mask)
+            if len(positions) == 0:
+                return
+            run_start = previous = int(positions[0])
+            first_label = label
+            for position in positions[1:]:
+                position = int(position)
+                if position != previous + 1:
+                    ax.axvspan(
+                        x_values[run_start] - 0.5,
+                        x_values[previous] + 0.5,
+                        color=color,
+                        alpha=0.16,
+                        label=first_label,
+                        zorder=0,
+                    )
+                    first_label = None
+                    run_start = position
+                previous = position
+            ax.axvspan(
+                x_values[run_start] - 0.5,
+                x_values[previous] + 0.5,
+                color=color,
+                alpha=0.16,
+                label=first_label,
+                zorder=0,
+            )
+
+        _shade_neutral_runs(
+            visible_zero, "gray", "Neutral: MD = 0"
+        )
+        _shade_neutral_runs(
+            visible_equal, "orange", "Neutral: MD = Signal"
+        )
+
+        zero_positions = x_values[visible_zero]
+        if len(zero_positions):
+            ax.scatter(
+                zero_positions,
+                visible_md[visible_zero],
+                marker="s",
+                s=24,
+                color="gray",
+                zorder=4,
+            )
+
+        equal_positions = x_values[visible_equal]
+        if len(equal_positions):
+            ax.scatter(
+                equal_positions,
+                visible_md[visible_equal],
+                marker="x",
+                s=34,
+                color="darkorange",
+                zorder=5,
+            )
+
         # Use the same valid-candle classification as the signal engine.
         # MD == 0 (LazyBear neutral) and MD == Signal are skipped.
         valid_positions = get_impulse_macd_valid_positions(
