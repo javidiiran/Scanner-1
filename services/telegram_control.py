@@ -63,6 +63,13 @@ def _answer_callback(callback_id, text="درخواست دریافت وضعیت �
 def _run_status_once(callback):
     if not _status_lock.acquire(blocking=False):
         logger.info("Manual status request ignored: one is already running")
+        try:
+            _post("sendMessage", {
+                "chat_id": TELEGRAM_CHAT_ID,
+                "text": "⏳ گزارش وضعیت قبلی هنوز در حال آماده‌سازی است؛ لطفاً پس از دریافت آن دوباره دکمه را بزنید.",
+            })
+        except Exception:
+            logger.exception("Could not notify about an active manual status request")
         return
     try:
         callback()
