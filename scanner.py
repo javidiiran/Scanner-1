@@ -1030,71 +1030,25 @@ def run_ratings_engine(state: dict) -> None:
         + f"\n\nزمان گزارش: {_utc_time()}"
     )
 
-    # --------------------------------------------------------
-    # BTC 30m Impulse MACD chart attachment
-    # --------------------------------------------------------
+    # Send the Technical Ratings report independently.
+    # This engine does not fetch, calculate, chart, or depend on
+    # Impulse MACD data or report generation.
+    send_signal_report(
+        direction=direction,
+        message=message,
+        images=[],
+    )
 
-    image_items = []
+    # Update state only after successful delivery.
+    state["ratings"]["last_reported_direction"] = (
+        direction
+    )
 
-    try:
-        # Fetch BTC 30m candles.
-        # The market-data function supplies closed candles.
-        btc_macd_candles = get_macd_candles(
-            BTC_SYMBOL
-        )
+    save_state(state)
 
-        # Create Impulse MACD chart with latest 50 candles.
-        btc_macd_chart_path = _create_impulse_macd_chart(
-            symbol=BTC_SYMBOL,
-            candles=btc_macd_candles,
-            direction=direction,
-            limit=50,
-        )
-
-        image_items.append({
-            "symbol": BTC_SYMBOL,
-            "path": btc_macd_chart_path,
-            "caption": (
-                f"{'🟢' if direction == 'BUY' else '🔴'} "
-                f"{direction} | BTC | "
-                "Impulse MACD 30m | 50 closed candles"
-            ),
-        })
-
-        # Send report text first, followed by the BTC chart.
-        send_signal_report(
-            direction=direction,
-            message=message,
-            images=image_items,
-        )
-
-        # Update state only after successful delivery.
-        state["ratings"]["last_reported_direction"] = (
-            direction
-        )
-
-        save_state(state)
-
-        logger.info(
-            "Technical Ratings report with BTC "
-            "Impulse MACD chart successfully delivered"
-        )
-
-    finally:
-        # Delete temporary chart after sending or failure.
-        for item in image_items:
-            path = item.get("path")
-
-            if path and os.path.isfile(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    logger.warning(
-                        "Could not remove temporary BTC "
-                        "Impulse MACD chart: %s",
-                        path,
-                    )
-
+    logger.info(
+        "Technical Ratings report successfully delivered"
+    )
 
 # ============================================================
 # Independent engine execution
