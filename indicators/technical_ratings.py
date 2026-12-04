@@ -59,16 +59,25 @@ def _validate_candles(candles):
 
         data[key] = values
 
+    lengths = {key: len(values) for key, values in data.items()}
+    if len(set(lengths.values())) != 1:
+        raise ValueError(f"OHLCV candle arrays have different lengths: {lengths}")
+
     if len(data["close"]) < 220:
         raise ValueError(
-            "At least 220 closed candles are required"
+            f"At least 220 closed candles are required; received {len(data['close'])}"
         )
 
     if np.any(data["high"] < data["low"]):
         raise ValueError("Invalid candle high/low values")
-
+    if np.any(data["high"] < np.maximum(data["open"], data["close"])):
+        raise ValueError("Candle high is below open/close")
+    if np.any(data["low"] > np.minimum(data["open"], data["close"])):
+        raise ValueError("Candle low is above open/close")
     if np.any(data["volume"] < 0):
         raise ValueError("Negative volume detected")
+    if np.any(data["close"] <= 0):
+        raise ValueError("Non-positive close price detected")
 
     return data
 
@@ -167,12 +176,17 @@ def safe_divide(a, b):
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
 
-    result = np.full(len(a), np.nan)
+    # All rating indicators are time series. Fail clearly rather than
+    # allowing NumPy to raise an opaque broadcasting exception.
+    if a.ndim != 1 or b.ndim != 1 or a.shape != b.shape:
+        raise ValueError(
+            f"Technical Ratings array length mismatch: "
+            f"numerator={a.shape}, denominator={b.shape}"
+        )
 
-    valid = np.isfinite(a) & np.isfinite(b) & (b != 0)
-
+    result = np.full(a.shape, np.nan, dtype=float)
+    valid = np.isfinite(a) & np.isfinite(b) & (b != 0.0)
     result[valid] = a[valid] / b[valid]
-
     return result
 
 
@@ -420,19 +434,17 @@ def _last_two(values):
 
 def classify_rating(score):
     score = float(score)
+    if not np.isfinite(score):
+        return "NEUTRAL"
 
     if score < STRONG_SELL:
         return "STRONG_SELL"
-
     if score < SELL:
         return "SELL"
-
     if score <= BUY:
         return "NEUTRAL"
-
     if score <= STRONG_BUY:
         return "BUY"
-
     return "STRONG_BUY"
 
 
@@ -649,13 +661,17 @@ def calculate_oscillator_votes(data):
         else 0
     )
 
-    # 6. Momentum (10) - FIXED
-    momentum = np.full(len(close), np.nan)
-    momentum[10:] = close[10:] - close[:-10]
+    # 6. Momentum (10)
+    # Calculate the last two values explicitly. This avoids vector-slice
+    # shape mismatches and makes the closed-candle comparison unambiguous.
+    if len(close) < 12:
+        raise ValueError("Not enough candles for Momentum(10)")
+    momentum_now = float(close[-1] - close[-11])
+    momentum_previous = float(close[-2] - close[-12])
 
     votes["MOMENTUM_10"] = _direction(
-        momentum[-1],
-        momentum[-2],
+        momentum_now,
+        momentum_previous,
     )
 
     # 7. MACD (12, 26, 9)
