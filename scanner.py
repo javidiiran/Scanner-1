@@ -16,6 +16,7 @@ import logging
 import os
 import signal
 import sys
+import tempfile
 import time
 import threading
 
@@ -37,7 +38,13 @@ from indicators.technical_ratings import (
     get_direction,
 )
 
+from indicators.macd import (
+    calculate_impulse_macd as _calculate_impulse_macd_core,
+    get_impulse_macd_valid_positions,
+)
+
 from services.market_data import (
+    get_candles,
     get_rating_candles,
     get_ticker_map,
     get_top_directional_symbols,
@@ -49,6 +56,7 @@ from services.smc_breakout import (
 )
 
 from services.telegram import (
+    send_ordered_images,
     send_engine_error,
     send_message,
     send_manual_status_button,
@@ -342,6 +350,265 @@ def _get_24h_change_map() -> Dict[str, float]:
             result[symbol] = change
 
     return result
+
+
+# Impulse MACD chart calculation and rendering
+# ============================================================
+
+def _create_impulse_macd_chart(
+    symbol: str,
+    candles: List[dict],
+    direction: str,
+    limit: int = 100,
+) -> str:
+    """
+    Render the canonical Impulse MACD engine output.
+
+    IMPORTANT:
+    - Calculate MD/Signal once over the complete supplied closed-candle
+      history (warm-up included).
+    - Only then crop the visible chart window.
+    - MD remains exactly zero wherever the official LazyBear formula is neutral.
+    - Transition markers use the same latest-valid-candle state rules as the
+      signal detector: MD == 0 and MD == Signal candles are skipped.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    if limit < 2:
+        raise ValueError("Impulse MACD chart limit must be at least 2")
+
+    if len(candles) < 34 + 9 + 1:
+        raise ValueError(
+            f"{symbol}: insufficient closed candles for Impulse MACD chart"
+        )
+
+    highs = [float(candle["high"]) for candle in candles]
+    lows = [float(candle["low"]) for candle in candles]
+    closes = [float(candle["close"]) for candle in candles]
+
+    # One authoritative calculation shared with the signal detector.
+    md, signal_line, _histogram = _calculate_impulse_macd_core(
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        length_ma=34,
+        length_signal=9,
+    )
+
+    start = max(0, len(candles) - limit)
+    visible_md = md[start:]
+    visible_signal = signal_line[start:]
+    x_values = np.arange(start, len(candles))
+
+    if not np.any(np.isfinite(visible_md)) or not np.any(np.isfinite(visible_signal)):
+        raise ValueError(f"{symbol}: Impulse MACD values unavailable")
+
+    fig, ax = plt.subplots(figsize=(12, 5), dpi=130)
+
+    try:
+        ax.plot(
+            x_values,
+            visible_md,
+            label="Impulse MACD (MD)",
+            linewidth=1.8,
+        )
+        ax.plot(
+            x_values,
+            visible_signal,
+            label="Impulse MACD Signal",
+            linewidth=1.6,
+        )
+
+        # Visually identify the two explicitly neutral states:
+        # MD == 0 is LazyBear's in-range neutral state;
+        # MD == Signal is the scanner's exact equal-line neutral state.
+        visible_zero = np.isfinite(visible_md) & (visible_md == 0.0)
+        visible_equal = (
+            np.isfinite(visible_md)
+            & np.isfinite(visible_signal)
+            & (visible_md == visible_signal)
+        )
+
+        def _shade_neutral_runs(mask, color, label):
+            positions = np.flatnonzero(mask)
+            if len(positions) == 0:
+                return
+            run_start = previous = int(positions[0])
+            first_label = label
+            for position in positions[1:]:
+                position = int(position)
+                if position != previous + 1:
+                    ax.axvspan(
+                        x_values[run_start] - 0.5,
+                        x_values[previous] + 0.5,
+                        color=color,
+                        alpha=0.16,
+                        label=first_label,
+                        zorder=0,
+                    )
+                    first_label = None
+                    run_start = position
+                previous = position
+            ax.axvspan(
+                x_values[run_start] - 0.5,
+                x_values[previous] + 0.5,
+                color=color,
+                alpha=0.16,
+                label=first_label,
+                zorder=0,
+            )
+
+        _shade_neutral_runs(
+            visible_zero, "gray", "Neutral: MD = 0"
+        )
+        _shade_neutral_runs(
+            visible_equal, "orange", "Neutral: MD = Signal"
+        )
+
+        zero_positions = x_values[visible_zero]
+        if len(zero_positions):
+            ax.scatter(
+                zero_positions,
+                visible_md[visible_zero],
+                marker="s",
+                s=24,
+                color="gray",
+                zorder=4,
+            )
+
+        equal_positions = x_values[visible_equal]
+        if len(equal_positions):
+            ax.scatter(
+                equal_positions,
+                visible_md[visible_equal],
+                marker="x",
+                s=34,
+                color="darkorange",
+                zorder=5,
+            )
+
+        # Use the same valid-candle classification as the signal engine.
+        # MD == 0 (LazyBear neutral) and MD == Signal are skipped.
+        valid_positions = get_impulse_macd_valid_positions(
+            md,
+            signal_line,
+        )
+
+        for previous_position, current_position in zip(
+            valid_positions,
+            valid_positions[1:],
+        ):
+            previous_index, previous_direction = previous_position
+            index, current_direction = current_position
+
+            if index < start or previous_direction == current_direction:
+                continue
+
+            current_md = float(md[index])
+
+            if current_direction == "BUY":
+                ax.scatter(index, current_md, marker="^", s=85, color="green", zorder=5)
+                ax.annotate(
+                    "BUY", (index, current_md), xytext=(0, 10),
+                    textcoords="offset points", ha="center",
+                    fontsize=8, color="green", fontweight="bold",
+                )
+            else:
+                ax.scatter(index, current_md, marker="v", s=85, color="red", zorder=5)
+                ax.annotate(
+                    "SELL", (index, current_md), xytext=(0, -15),
+                    textcoords="offset points", ha="center",
+                    fontsize=8, color="red", fontweight="bold",
+                )
+
+        ax.axhline(0, linewidth=0.8, alpha=0.6)
+        ax.set_title(
+            f"{symbol} | Impulse MACD | 1h | Direction: {direction}"
+        )
+        ax.set_xlabel("Closed candle index (full-history index)")
+        ax.set_ylabel("Impulse MACD value")
+        ax.grid(True, alpha=0.25)
+        ax.legend(loc="best")
+        fig.tight_layout()
+
+        file_descriptor, chart_path = tempfile.mkstemp(
+            prefix="scanner1_impulse_macd_",
+            suffix=".png",
+        )
+        os.close(file_descriptor)
+        fig.savefig(chart_path, format="png", bbox_inches="tight")
+        return chart_path
+
+    finally:
+        plt.close(fig)
+
+
+def _create_impulse_macd_report_charts(
+    symbols: List[str],
+    candles_by_symbol: Dict[str, List[dict]],
+    direction: str,
+) -> List[dict]:
+    """
+    Create one Impulse MACD chart for every report symbol.
+
+    Expected symbols:
+      BTC + XAUT + 10 directional daily movers.
+    """
+
+    image_items = []
+
+    try:
+        for symbol in symbols:
+            candles = candles_by_symbol.get(symbol)
+
+            if not candles:
+                raise RuntimeError(
+                    f"No chart candles available for {symbol}"
+                )
+
+            chart_path = _create_impulse_macd_chart(
+                symbol=symbol,
+                candles=candles,
+                direction=direction,
+                limit=100,
+            )
+
+            image_items.append({
+                "symbol": symbol,
+                "path": chart_path,
+                "caption": (
+                    f"{'🟢' if direction == 'BUY' else '🔴' if direction == 'SELL' else '⚪'} "
+                    f"{direction} | {symbol} | "
+                    "Impulse MACD 1h"
+                ),
+            })
+
+        return image_items
+
+    except Exception:
+        # Remove already-created temporary charts if
+        # a later symbol fails.
+        for item in image_items:
+            path = item.get("path")
+
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning(
+                        "Could not remove temporary chart: %s",
+                        path,
+                    )
+
+        raise
+
+
+# ============================================================
 
 
 # ============================================================
@@ -708,6 +975,110 @@ def send_manual_status_report() -> None:
     """Send a read-only manual snapshot of Technical Ratings only."""
     logger.info("Manual Technical Ratings status request received")
     report_sections = []
+    image_items = []
+
+    # Manual-only visual section: BTC + XAUT + 10 directional movers.
+    # This does not run the Impulse signal engine or alter any signal state.
+    try:
+        btc_candles = get_candles(
+            symbol=BTC_SYMBOL,
+            timeframe="1h",
+            limit=300,
+            closed_only=True,
+        )
+        md, signal_line, histogram = _calculate_impulse_macd_core(
+            highs=[float(candle["high"]) for candle in btc_candles],
+            lows=[float(candle["low"]) for candle in btc_candles],
+            closes=[float(candle["close"]) for candle in btc_candles],
+            length_ma=34,
+            length_signal=9,
+        )
+        current_md = _safe_float(md[-1]) if len(md) else None
+        current_signal = _safe_float(signal_line[-1]) if len(signal_line) else None
+        current_histogram = _safe_float(histogram[-1]) if len(histogram) else None
+
+        if current_md is None or current_signal is None:
+            current_direction = "UNAVAILABLE"
+        elif current_md == 0.0 or current_md == current_signal:
+            current_direction = "NEUTRAL"
+        else:
+            current_direction = "BUY" if current_md > current_signal else "SELL"
+
+        valid_positions = get_impulse_macd_valid_positions(md, signal_line)
+        last_valid_direction = valid_positions[-1][1] if valid_positions else None
+        last_valid_index = valid_positions[-1][0] if valid_positions else None
+        candle_time = btc_candles[-1].get("time")
+        last_valid_time = (
+            btc_candles[last_valid_index].get("time")
+            if last_valid_index is not None else None
+        )
+
+        report_sections.extend([
+            "━━━━━━━━━━━━━━━━━━",
+            "1️⃣ BTC IMPULSE MACD | 1h",
+            f"وضعیت کندل بسته‌شده فعلی: {current_direction}",
+            f"MD: {current_md:.8f}" if current_md is not None else "MD: unavailable",
+            f"Signal: {current_signal:.8f}" if current_signal is not None else "Signal: unavailable",
+            f"Histogram: {current_histogram:.8f}" if current_histogram is not None else "Histogram: unavailable",
+            f"زمان کندل بسته‌شده: {candle_time}",
+            f"آخرین جهت معتبر غیرخنثی: {last_valid_direction or 'هنوز وجود ندارد'}",
+            f"زمان آخرین جهت معتبر: {last_valid_time or '—'}",
+        ])
+
+        ranking_direction = (
+            current_direction if current_direction in ("BUY", "SELL")
+            else last_valid_direction if last_valid_direction in ("BUY", "SELL")
+            else "BUY"
+        )
+        ticker_map_for_charts = get_ticker_map()
+        xaut_available_for_charts = XAUT_SYMBOL in ticker_map_for_charts
+        ranked_count = 10 if xaut_available_for_charts else 11
+        ranked_for_charts = get_top_directional_symbols(
+            ranking_direction,
+            count=ranked_count + 2,
+        )
+        ranked_symbols_for_charts = [
+            item["symbol"] for item in ranked_for_charts
+            if item.get("symbol") and item["symbol"] not in (BTC_SYMBOL, XAUT_SYMBOL)
+        ][:ranked_count]
+
+        chart_symbols = [BTC_SYMBOL]
+        if xaut_available_for_charts:
+            chart_symbols.append(XAUT_SYMBOL)
+        chart_symbols.extend(ranked_symbols_for_charts)
+
+        if len(chart_symbols) != 12:
+            raise RuntimeError(
+                f"Expected exactly 12 manual Impulse MACD charts; got {len(chart_symbols)}"
+            )
+
+        candles_by_chart_symbol = {BTC_SYMBOL: btc_candles}
+        for chart_symbol in chart_symbols:
+            if chart_symbol == BTC_SYMBOL:
+                continue
+            candles_by_chart_symbol[chart_symbol] = get_candles(
+                symbol=chart_symbol,
+                timeframe="1h",
+                limit=300,
+                closed_only=True,
+            )
+
+        image_items = _create_impulse_macd_report_charts(
+            symbols=chart_symbols,
+            candles_by_symbol=candles_by_chart_symbol,
+            direction=current_direction,
+        )
+        report_sections.append(
+            f"نمودارهای Impulse MACD آماده‌شده: {len(image_items)} تصویر (BTC، XAUT در صورت دسترسی و نمادهای رتبه‌بندی‌شده)."
+        )
+    except Exception as exc:
+        logger.exception("Manual Impulse MACD chart calculation failed")
+        report_sections.extend([
+            "━━━━━━━━━━━━━━━━━━",
+            "1️⃣ BTC IMPULSE MACD | 1h",
+            f"وضعیت/نمودارهای Impulse MACD قابل دریافت نبود: {str(exc)[:700]}",
+        ])
+
     try:
         btc_ratings = _get_btc_ratings()
         confirmed_direction = _get_btc_confirmed_direction(btc_ratings)
@@ -805,12 +1176,23 @@ def send_manual_status_report() -> None:
             "BTC TECHNICAL RATINGS",
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
-    send_message("\n".join(report_sections))
     try:
-        send_manual_status_button()
-    except Exception:
-        logger.exception("Could not append the live-status button after manual report")
-    logger.info("Manual Technical Ratings status report delivery completed")
+        send_message("\n".join(report_sections))
+        if image_items:
+            send_ordered_images(image_items)
+        try:
+            send_manual_status_button()
+        except Exception:
+            logger.exception("Could not append the live-status button after manual report")
+        logger.info("Manual Technical Ratings status report delivery completed")
+    finally:
+        for item in image_items:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning("Could not remove temporary status chart: %s", path)
 
 
 # ============================================================
