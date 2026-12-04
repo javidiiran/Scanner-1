@@ -124,20 +124,45 @@ def ema(values, period):
 
 
 def wilder_rma(values, period):
+    """
+    Wilder's RMA with correct first-valid-value seeding.
+
+    NaN warm-up values are skipped; a seed is created only after
+    a complete contiguous window of `period` valid observations.
+    A later invalid observation resets the seed rather than allowing
+    NaNs to contaminate the remainder of the series.
+    """
     values = np.asarray(values, dtype=float)
 
-    result = np.full(len(values), np.nan)
+    if values.ndim != 1:
+        raise ValueError("Wilder RMA input must be one-dimensional")
+    if period <= 0:
+        raise ValueError("Wilder RMA period must be positive")
 
-    if len(values) < period:
-        return result
+    result = np.full(len(values), np.nan, dtype=float)
+    run_start = None
+    previous = np.nan
 
-    result[period - 1] = np.mean(values[:period])
+    for i, value in enumerate(values):
+        if not np.isfinite(value):
+            run_start = None
+            previous = np.nan
+            continue
 
-    for i in range(period, len(values)):
-        result[i] = (
-            result[i - 1] * (period - 1)
-            + values[i]
-        ) / period
+        if run_start is None:
+            run_start = i
+
+        if i - run_start + 1 < period:
+            continue
+
+        if i - run_start + 1 == period:
+            previous = float(np.mean(values[run_start:i + 1]))
+        else:
+            previous = (
+                previous * (period - 1) + float(value)
+            ) / period
+
+        result[i] = previous
 
     return result
 
@@ -212,16 +237,21 @@ def safe_divide(a, b):
 def calculate_rsi(close, period=14):
     close = np.asarray(close, dtype=float)
 
-    delta = np.diff(close, prepend=close[0])
+    if close.ndim != 1 or len(close) < period + 1:
+        raise ValueError(f"RSI({period}) requires at least {period + 1} closes")
 
-    gains = np.maximum(delta, 0)
-    losses = np.maximum(-delta, 0)
+    # The first RSI observation requires `period` actual price changes.
+    # Do not count a synthetic zero change at candle index 0.
+    delta = np.full(len(close), np.nan, dtype=float)
+    delta[1:] = np.diff(close)
+
+    gains = np.where(np.isfinite(delta), np.maximum(delta, 0.0), np.nan)
+    losses = np.where(np.isfinite(delta), np.maximum(-delta, 0.0), np.nan)
 
     avg_gain = wilder_rma(gains, period)
     avg_loss = wilder_rma(losses, period)
 
     rs = safe_divide(avg_gain, avg_loss)
-
     result = 100.0 - (100.0 / (1.0 + rs))
 
     result[(avg_loss == 0) & (avg_gain > 0)] = 100.0
@@ -272,53 +302,62 @@ def calculate_cci(high, low, close, period=20):
 
 
 def calculate_dmi(high, low, close, period=14):
-    up_move = np.diff(high, prepend=high[0])
-    down_move = -np.diff(low, prepend=low[0])
+    high = np.asarray(high, dtype=float)
+    low = np.asarray(low, dtype=float)
+    close = np.asarray(close, dtype=float)
 
-    plus_dm = np.where(
-        (up_move > down_move) & (up_move > 0),
-        up_move,
+    if not (high.ndim == low.ndim == close.ndim == 1):
+        raise ValueError("DMI inputs must be one-dimensional")
+    if not (len(high) == len(low) == len(close)):
+        raise ValueError("DMI OHLC arrays must have equal lengths")
+    if len(close) < 2 * period + 1:
+        raise ValueError(f"DMI/ADX({period}) requires at least {2 * period + 1} candles")
+
+    # Directional movement and true range start with the second candle;
+    # the first candle has no previous close and is not a valid DM sample.
+    up_move = np.full(len(high), np.nan, dtype=float)
+    down_move = np.full(len(low), np.nan, dtype=float)
+    up_move[1:] = np.diff(high)
+    down_move[1:] = -np.diff(low)
+
+    plus_dm = np.full(len(high), np.nan, dtype=float)
+    minus_dm = np.full(len(low), np.nan, dtype=float)
+    plus_dm[1:] = np.where(
+        (up_move[1:] > down_move[1:]) & (up_move[1:] > 0.0),
+        up_move[1:],
+        0.0,
+    )
+    minus_dm[1:] = np.where(
+        (down_move[1:] > up_move[1:]) & (down_move[1:] > 0.0),
+        down_move[1:],
         0.0,
     )
 
-    minus_dm = np.where(
-        (down_move > up_move) & (down_move > 0),
-        down_move,
-        0.0,
-    )
-
-    previous_close = np.roll(close, 1)
-    previous_close[0] = close[0]
-
-    tr = np.maximum(
-        high - low,
+    true_range = np.full(len(close), np.nan, dtype=float)
+    previous_close = close[:-1]
+    true_range[1:] = np.maximum(
+        high[1:] - low[1:],
         np.maximum(
-            np.abs(high - previous_close),
-            np.abs(low - previous_close),
+            np.abs(high[1:] - previous_close),
+            np.abs(low[1:] - previous_close),
         ),
     )
 
-    atr = wilder_rma(tr, period)
+    atr = wilder_rma(true_range, period)
+    smoothed_plus = wilder_rma(plus_dm, period)
+    smoothed_minus = wilder_rma(minus_dm, period)
 
-    plus_di = 100.0 * safe_divide(
-        wilder_rma(plus_dm, period),
-        atr,
-    )
-
-    minus_di = 100.0 * safe_divide(
-        wilder_rma(minus_dm, period),
-        atr,
-    )
+    plus_di = 100.0 * safe_divide(smoothed_plus, atr)
+    minus_di = 100.0 * safe_divide(smoothed_minus, atr)
 
     dx = 100.0 * safe_divide(
         np.abs(plus_di - minus_di),
         plus_di + minus_di,
     )
 
-    adx = wilder_rma(
-        np.nan_to_num(dx, nan=0.0),
-        period,
-    )
+    # Keep the NaN warm-up. Replacing it with zero incorrectly seeds ADX
+    # before the first full sequence of valid DX observations.
+    adx = wilder_rma(dx, period)
 
     return plus_di, minus_di, adx
 
@@ -536,18 +575,18 @@ def calculate_ma_votes(data):
         + lowest(low, 52)
     ) / 2.0
 
+    # Trend-oriented Ichimoku vote: price and conversion/base alignment
+    # must agree with the leading cloud direction.
     ichimoku_buy = (
-        span_a[-1] > span_b[-1]
-        and base[-1] > span_a[-1]
+        close[-1] > base[-1]
         and conversion[-1] > base[-1]
-        and close[-1] > conversion[-1]
+        and span_a[-1] > span_b[-1]
     )
 
     ichimoku_sell = (
-        span_a[-1] < span_b[-1]
-        and base[-1] < span_a[-1]
+        close[-1] < base[-1]
         and conversion[-1] < base[-1]
-        and close[-1] < conversion[-1]
+        and span_a[-1] < span_b[-1]
     )
 
     votes["ICHIMOKU"] = (
@@ -624,19 +663,14 @@ def calculate_oscillator_votes(data):
         14,
     )
 
-    adx_now, adx_prev = _last_two(adx)
+    adx_now = _value(adx[-1])
 
+    # ADX measures trend strength; +DI/-DI determine its direction.
+    # Requiring ADX to rise for BUY but fall for SELL was asymmetric
+    # and incorrectly suppressed valid bearish ratings.
     votes["ADX_14"] = (
-        1 if (
-            plus_di[-1] > minus_di[-1]
-            and adx_now > 20
-            and adx_now > adx_prev
-        )
-        else -1 if (
-            plus_di[-1] < minus_di[-1]
-            and adx_now > 20
-            and adx_now < adx_prev
-        )
+        1 if plus_di[-1] > minus_di[-1] and adx_now > 20.0
+        else -1 if minus_di[-1] > plus_di[-1] and adx_now > 20.0
         else 0
     )
 
@@ -763,9 +797,11 @@ def calculate_oscillator_votes(data):
         close,
     )
 
+    # The Ultimate Oscillator is contrarian at its extremes:
+    # oversold (<30) is bullish; overbought (>70) is bearish.
     votes["ULTIMATE_OSCILLATOR"] = (
-        1 if uo[-1] > 70
-        else -1 if uo[-1] < 30
+        1 if uo[-1] < 30
+        else -1 if uo[-1] > 70
         else 0
     )
 
