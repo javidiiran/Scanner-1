@@ -388,15 +388,17 @@ def get_macd_candles(
     symbol: str = BTC_SYMBOL,
 ) -> List[dict]:
     """
-    Fetch 50 closed 30-minute candles for MACD charts.
+    Fetch a stable 300-candle closed 30-minute history for Impulse MACD.
 
-    Extra candles are requested for indicator warm-up.
+    Charts crop this already-calculated series to their requested visible
+    window. They must never restart the recursive EMA/SMMA warm-up from
+    the first displayed candle.
     """
 
     return get_candles(
         symbol=symbol,
         timeframe="30m",
-        limit=100,
+        limit=300,
         closed_only=True,
     )
 
