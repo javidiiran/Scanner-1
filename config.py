@@ -31,7 +31,7 @@ SCAN_INTERVAL_SECONDS = int(
 # MACD engine
 # =========================
 
-MACD_TIMEFRAME = "30m"
+MACD_TIMEFRAME = "1h"
 MACD_FAST = 12
 MACD_SLOW = 26
 MACD_SIGNAL = 9
