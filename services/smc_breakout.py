@@ -638,7 +638,7 @@ def _scan_symbol(
         source_time = candles[block.source_index].time
         event_id = (
             f"{kind}:{block.bias}:{source_time}:"
-            f"{creation_time}:{latest_candle.time}"
+            f"{creation_time}:{breakout_candle.time}"
         )
 
         candidates.append({
