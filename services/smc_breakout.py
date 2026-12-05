@@ -375,47 +375,74 @@ def first_post_creation_breakout(
 
 
 def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
-    rows = get_candles(
-        symbol=symbol,
-        timeframe=TF,
-        limit=CANDLE_LIMIT,
-        closed_only=True,
-    )
+    """
+    Fetch closed 15m candles and retry transiently stale Kraken responses.
 
-    candles = [
-        Candle(
-            time=int(row["time"]),
-            open=float(row["open"]),
-            high=float(row["high"]),
-            low=float(row["low"]),
-            close=float(row["close"]),
-            volume=float(row.get("volume", 0.0) or 0.0),
-        )
-        for row in rows
-    ]
+    Stale data is never accepted: after three attempts the scan fails closed.
+    """
+    last_error = None
 
-    if len(candles) < MIN_CANDLES:
-        raise RuntimeError(
-            f"{symbol}: insufficient closed 15m candles ({len(candles)})"
-        )
-
-    now_ms = int(time.time() * 1000)
-    expected_latest = (
-        (now_ms // INTERVAL_MS) * INTERVAL_MS
-        - INTERVAL_MS
-    )
-    if expected_latest - candles[-1].time > INTERVAL_MS:
-        raise RuntimeError(
-            f"{symbol}: delayed 15m candles"
-        )
-
-    for previous, current in zip(candles, candles[1:]):
-        if current.time - previous.time != INTERVAL_MS:
-            raise RuntimeError(
-                f"{symbol}: 15m candle gap in SMC history"
+    for attempt in range(1, 4):
+        try:
+            rows = get_candles(
+                symbol=symbol,
+                timeframe=TF,
+                limit=CANDLE_LIMIT,
+                closed_only=True,
             )
 
-    return candles
+            candles = [
+                Candle(
+                    time=int(row["time"]),
+                    open=float(row["open"]),
+                    high=float(row["high"]),
+                    low=float(row["low"]),
+                    close=float(row["close"]),
+                    volume=float(row.get("volume", 0.0) or 0.0),
+                )
+                for row in rows
+            ]
+
+            if len(candles) < MIN_CANDLES:
+                raise RuntimeError(
+                    f"{symbol}: insufficient closed 15m candles ({len(candles)})"
+                )
+
+            now_ms = int(time.time() * 1000)
+            expected_latest = (
+                (now_ms // INTERVAL_MS) * INTERVAL_MS
+                - INTERVAL_MS
+            )
+            age_ms = expected_latest - candles[-1].time
+            if age_ms > INTERVAL_MS:
+                raise RuntimeError(
+                    f"{symbol}: delayed 15m candles "
+                    f"(latest={candles[-1].time}, "
+                    f"expected={expected_latest}, "
+                    f"delay_min={age_ms / 60000:.1f})"
+                )
+
+            for previous, current in zip(candles, candles[1:]):
+                if current.time - previous.time != INTERVAL_MS:
+                    raise RuntimeError(
+                        f"{symbol}: 15m candle gap in SMC history"
+                    )
+
+            return candles
+
+        except RuntimeError as exc:
+            last_error = exc
+            if "delayed 15m candles" not in str(exc) or attempt == 3:
+                raise
+            LOG.warning(
+                "%s; retrying Kraken 15m candle fetch (%d/3)",
+                exc,
+                attempt + 1,
+            )
+            time.sleep(2)
+
+    raise RuntimeError(str(last_error) if last_error else
+                       f"{symbol}: 15m candle fetch failed")
 
 
 
