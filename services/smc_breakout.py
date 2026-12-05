@@ -376,22 +376,36 @@ def first_post_creation_breakout(
 
 def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
     """
-    Fetch closed 15m candles. Retry transient Kraken chart-feed lag without
-    ever treating an unfinished or stale candle as a live breakout trigger.
+    Fetch full SMC history, but verify the live edge independently.
+
+    Kraken's large historical chart response can lag its short recent-window
+    response. Use a fresh recent-window request as the authoritative live
+    edge, merge it with the long history by candle timestamp, and never use
+    an unfinished or stale candle as a breakout trigger.
     """
     last_error = None
 
     for attempt in range(1, 4):
         try:
-            rows = get_candles(
+            # Fetch enough history for the existing LuxAlgo OB extraction.
+            history_rows = get_candles(
                 symbol=symbol,
                 timeframe=TF,
                 limit=CANDLE_LIMIT,
                 closed_only=True,
             )
 
-            candles = [
-                Candle(
+            # Independently verify the latest closed candle with a much
+            # smaller request, avoiding reliance on the large chart response.
+            recent_rows = get_candles(
+                symbol=symbol,
+                timeframe=TF,
+                limit=max(MIN_CANDLES + 20, 300),
+                closed_only=True,
+            )
+
+            def to_candle(row: dict) -> Candle:
+                return Candle(
                     time=int(row["time"]),
                     open=float(row["open"]),
                     high=float(row["high"]),
@@ -399,31 +413,52 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
                     close=float(row["close"]),
                     volume=float(row.get("volume", 0.0) or 0.0),
                 )
-                for row in rows
-            ]
 
-            if len(candles) < MIN_CANDLES:
+            history = [to_candle(row) for row in history_rows]
+            recent = [to_candle(row) for row in recent_rows]
+
+            if len(history) < MIN_CANDLES:
                 raise RuntimeError(
-                    f"{symbol}: insufficient closed 15m candles ({len(candles)})"
+                    f"{symbol}: insufficient closed 15m history ({len(history)})"
+                )
+            if len(recent) < MIN_CANDLES:
+                raise RuntimeError(
+                    f"{symbol}: insufficient recent closed 15m candles ({len(recent)})"
                 )
 
-            # Kraken timestamps are candle OPEN times in milliseconds.
-            # The expected latest closed candle is the previous 15m slot.
             now_ms = int(time.time() * 1000)
             expected_latest = (
                 (now_ms // INTERVAL_MS) * INTERVAL_MS
                 - INTERVAL_MS
             )
-            delay_ms = expected_latest - candles[-1].time
+            recent_latest = max(candle.time for candle in recent)
+            delay_ms = expected_latest - recent_latest
 
+            if delay_ms < 0:
+                raise RuntimeError(
+                    f"{symbol}: future-dated 15m candle "
+                    f"(latest={recent_latest}, expected={expected_latest})"
+                )
             if delay_ms > INTERVAL_MS:
                 raise RuntimeError(
-                    f"{symbol}: delayed 15m candles "
-                    f"(latest={candles[-1].time}, "
-                    f"expected={expected_latest}, "
+                    f"{symbol}: delayed recent 15m candles "
+                    f"(latest={recent_latest}, expected={expected_latest}, "
                     f"delay_min={delay_ms / 60000:.1f})"
                 )
 
+            # The short-window response is authoritative at the live edge.
+            # Merge it into the long history so a lagging large response
+            # cannot hide the latest closed BTC candle.
+            merged = {candle.time: candle for candle in history}
+            merged.update({candle.time: candle for candle in recent})
+            candles = sorted(merged.values(), key=lambda item: item.time)
+
+            if len(candles) < MIN_CANDLES:
+                raise RuntimeError(
+                    f"{symbol}: insufficient merged closed 15m candles ({len(candles)})"
+                )
+
+            # Keep the same strict data-integrity requirement as before.
             for previous, current in zip(candles, candles[1:]):
                 if current.time <= previous.time:
                     raise RuntimeError(
@@ -434,14 +469,22 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
                         f"{symbol}: 15m candle gap in SMC history"
                     )
 
+            LOG.info(
+                "%s: SMC 15m data verified; latest_closed=%s; "
+                "large_history_latest=%s; recent_window_latest=%s",
+                symbol,
+                datetime.fromtimestamp(recent_latest / 1000, tz=timezone.utc).isoformat(),
+                datetime.fromtimestamp(max(c.time for c in history) / 1000, tz=timezone.utc).isoformat(),
+                datetime.fromtimestamp(recent_latest / 1000, tz=timezone.utc).isoformat(),
+            )
             return candles
 
         except RuntimeError as exc:
             last_error = exc
-            if "delayed 15m candles" not in str(exc) or attempt == 3:
+            if attempt == 3:
                 raise
             LOG.warning(
-                "%s; retrying Kraken closed 15m candles (%d/3)",
+                "%s; retrying independent recent-window verification (%d/3)",
                 exc,
                 attempt + 1,
             )
@@ -451,7 +494,6 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
         str(last_error) if last_error else
         f"{symbol}: closed 15m candle fetch failed"
     )
-
 
 
 def _create_smc_50_candle_chart(
