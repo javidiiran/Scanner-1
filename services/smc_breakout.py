@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
-from config import BTC_SYMBOL
+from config import BTC_SYMBOL, XAUT_SYMBOL
 
 from services.market_data import (
     get_all_tickers,
@@ -939,7 +939,7 @@ def _attach_market_changes(events: list[dict]) -> None:
             futures[future]["change1h"] = future.result()
 
 
-def run_smc_breakout_engine(
+def _run_btc_smc_breakout_engine(
     state: dict,
     save_state: Callable[[dict], None],
     state_lock,
@@ -1132,3 +1132,134 @@ def run_smc_breakout_engine(
         "events in the latest three closed candles; BTC 60-minute cooldown started",
         len(altcoin_events),
     )
+
+def _build_single_asset_alert_message(event: dict, asset_label: str) -> str:
+    """Build a strictly single-asset SMC report (used for XAUT)."""
+    is_buy = event["direction"] == "BUY"
+    marker = "🟢" if is_buy else "🔴"
+    box_color = "آبی / صعودی" if is_buy else "قرمز / نزولی"
+    box_kind = "Internal Order Block" if event["kind"] == "internal" else "Swing Order Block"
+    return "\n".join([
+        "📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT",
+        "فقط کندل‌های بسته‌شده ۱۵ دقیقه‌ای",
+        f"محرک گزارش: شکست معتبر {asset_label} روی آخرین کندل بسته‌شده",
+        "",
+        f"{marker} {event['direction']} | {event['symbol']} ({asset_label})",
+        f"نوع باکس: {box_kind} | رنگ: {box_color}",
+        f"محدوده باکس: {event['low']:.10g} تا {event['high']:.10g}",
+        f"قیمت بسته‌شدن کندل شکست: {event['close']:.10g}",
+        f"زمان تشکیل باکس: {_format_utc(event['creation_time'])}",
+        f"زمان کندل شکست: {_format_utc(event['candle_time'])}",
+        f"تغییر ۲۴ ساعته: {_format_percent(event.get('change24h'))}",
+        f"تغییر ۱ ساعته: {_format_percent(event.get('change1h'))}",
+        "",
+        "این گزارش فقط مربوط به XAUT است؛ هیچ نماد دیگری اسکن یا گزارش نشده است.",
+    ]).strip()
+
+
+def _run_xaut_smc_breakout_engine(
+    state: dict,
+    save_state: Callable[[dict], None],
+    state_lock,
+) -> None:
+    """XAUT-only SMC trigger: scan and report XAUT, never scan other symbols."""
+    now_ms = int(time.time() * 1000)
+    smc_state = state.setdefault("smc", {})
+    cooldowns = smc_state.setdefault("cooldown_until", {})
+    last_alerted = smc_state.setdefault("last_alerted_event", {})
+
+    cooldown_until = int(cooldowns.get(XAUT_SYMBOL, 0) or 0)
+    if cooldown_until > now_ms:
+        LOG.info(
+            "SMC XAUT trigger is in cooldown for %d more seconds",
+            max(0, (cooldown_until - now_ms) // 1000),
+        )
+        return
+
+    try:
+        event = _scan_symbol(XAUT_SYMBOL)
+    except Exception as exc:
+        LOG.warning("SMC XAUT trigger scan failed: %s", exc)
+        return
+
+    if not event:
+        LOG.info("SMC XAUT trigger not met; XAUT-only report suppressed")
+        return
+
+    if last_alerted.get(XAUT_SYMBOL) == event["event_id"]:
+        LOG.info("SMC XAUT breakout event was already reported; suppressing duplicate")
+        return
+
+    _attach_market_changes([event])
+    chart_candles = event.pop("_chart_candles", [])
+    chart_boxes = event.pop("_chart_boxes", [])
+    image_items = []
+    try:
+        impulse_candles = get_candles(
+            symbol=XAUT_SYMBOL,
+            timeframe="1h",
+            limit=300,
+            closed_only=True,
+        )
+        chart_path = _create_smc_50_candle_chart(
+            symbol=XAUT_SYMBOL,
+            candles=chart_candles,
+            boxes=chart_boxes,
+            direction=event["direction"],
+            impulse_candles=impulse_candles,
+        )
+        image_items.append({
+            "symbol": XAUT_SYMBOL,
+            "path": chart_path,
+            "caption": (
+                f"{'🟢' if event['direction'] == 'BUY' else '🔴'} "
+                f"{event['direction']} | {XAUT_SYMBOL} | "
+                "SMC OB | 15m | 50 candles + Impulse MACD 1h"
+            ),
+        })
+    except Exception:
+        LOG.exception("Could not create XAUT SMC chart")
+
+    message = _build_single_asset_alert_message(event, "XAUT")
+    try:
+        send_message(message)
+        if image_items:
+            send_ordered_images(image_items)
+    finally:
+        for item in image_items:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    LOG.warning("Could not remove temporary XAUT SMC chart: %s", path)
+
+    delivered_at = int(time.time() * 1000)
+    with state_lock:
+        smc_state = state.setdefault("smc", {})
+        cooldowns = smc_state.setdefault("cooldown_until", {})
+        last_alerted = smc_state.setdefault("last_alerted_event", {})
+        cooldowns[XAUT_SYMBOL] = delivered_at + SMC_ALERT_COOLDOWN_MS
+        last_alerted[XAUT_SYMBOL] = event["event_id"]
+        save_state(state)
+
+    LOG.info("XAUT-only SMC report delivered; XAUT 60-minute cooldown started")
+
+
+def run_smc_breakout_engine(
+    state: dict,
+    save_state: Callable[[dict], None],
+    state_lock,
+) -> None:
+    """Run BTC-triggered market SMC and independent XAUT-only SMC."""
+    try:
+        _run_btc_smc_breakout_engine(state, save_state, state_lock)
+    except Exception:
+        LOG.exception("BTC SMC engine failed")
+
+    try:
+        _run_xaut_smc_breakout_engine(state, save_state, state_lock)
+    except Exception:
+        LOG.exception("XAUT SMC engine failed")
+
+
