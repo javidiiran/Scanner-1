@@ -12,11 +12,11 @@
   "version": 1,
   "smc": {
     "cooldown_until": {
-      "PF_XAUTUSD": 1796553988016,
+      "PF_XAUTUSD": 1796591818966,
       "PF_XBTUSD": 1796560270055
     },
     "last_alerted_event": {
-      "PF_XAUTUSD": "swing:1:1796495400000:1796548500000:1796549400000",
+      "PF_XAUTUSD": "internal:1:1796583600000:1796586300000:1796587200000",
       "PF_XBTUSD": "swing:1:1796512500000:1796554800000:1796555700000"
     }
   }
