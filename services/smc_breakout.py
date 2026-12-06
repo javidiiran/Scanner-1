@@ -465,24 +465,49 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
                     f"{symbol}: insufficient merged closed 15m candles ({len(candles)})"
                 )
 
-            # Keep the same strict data-integrity requirement as before.
-            for previous, current in zip(candles, candles[1:]):
+            # Older Kraken history can contain missing intervals even when
+            # the live window is healthy. A gap anywhere in 5,000 candles
+            # must not disable BTC SMC indefinitely: retain only the newest
+            # contiguous segment, while still requiring enough closed bars
+            # for the 200-period ATR and LuxAlgo structure calculations.
+            gap_positions = []
+            for index in range(1, len(candles)):
+                previous = candles[index - 1]
+                current = candles[index]
                 if current.time <= previous.time:
                     raise RuntimeError(
                         f"{symbol}: non-increasing 15m candle timestamps"
                     )
                 if current.time - previous.time != INTERVAL_MS:
-                    raise RuntimeError(
-                        f"{symbol}: 15m candle gap in SMC history"
-                    )
+                    gap_positions.append(index)
+
+            if gap_positions:
+                last_gap = gap_positions[-1]
+                discarded = last_gap
+                candles = candles[last_gap:]
+                LOG.warning(
+                    "%s: ignored %d older 15m candles before historical gap; "
+                    "using newest contiguous segment (%d candles)",
+                    symbol,
+                    discarded,
+                    len(candles),
+                )
+
+            if len(candles) < MIN_CANDLES:
+                raise RuntimeError(
+                    f"{symbol}: newest contiguous 15m segment is too short "
+                    f"after candle gap ({len(candles)}; need {MIN_CANDLES})"
+                )
 
             LOG.info(
                 "%s: SMC 15m data verified; latest_closed=%s; "
-                "large_history_latest=%s; recent_window_latest=%s",
+                "large_history_latest=%s; recent_window_latest=%s; "
+                "contiguous_candles=%d",
                 symbol,
                 datetime.fromtimestamp(recent_latest / 1000, tz=timezone.utc).isoformat(),
                 datetime.fromtimestamp(max(c.time for c in history) / 1000, tz=timezone.utc).isoformat(),
                 datetime.fromtimestamp(recent_latest / 1000, tz=timezone.utc).isoformat(),
+                len(candles),
             )
             return candles
 
