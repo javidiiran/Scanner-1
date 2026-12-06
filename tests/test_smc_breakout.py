@@ -125,7 +125,8 @@ def test_altcoins_are_not_scanned_or_reported_without_btc_trigger(monkeypatch):
         state_lock=threading.Lock(),
     )
 
-    assert scanned == [smc.BTC_SYMBOL]
+    # XAUT is an independent reference trigger; only other altcoins remain gated by BTC.
+    assert scanned == [smc.BTC_SYMBOL, smc.XAUT_SYMBOL]
 
 
 def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkeypatch):
