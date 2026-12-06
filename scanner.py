@@ -786,8 +786,8 @@ def _get_btc_ratings(symbol: str = BTC_SYMBOL) -> Dict[str, dict]:
             # A report-only timeframe failure must not stop the independent
             # BTC trigger timeframes from being calculated and reported.
             logger.exception(
-                "BTC Technical Ratings calculation failed for %s; continuing other timeframes: %s",
-                timeframe, exc,
+                "%s Technical Ratings calculation failed for %s; continuing other timeframes: %s",
+                symbol, timeframe, exc,
             )
             results[timeframe] = None
 
