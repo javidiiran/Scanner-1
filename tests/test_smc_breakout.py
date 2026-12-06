@@ -286,3 +286,56 @@ def test_report_chart_survives_missing_impulse_data_and_short_price_history(monk
     assert len(captured["candles"]) == 60
     assert captured["boxes"] == []
     assert captured["impulse_candles"] is None
+
+
+def test_old_historical_gap_does_not_block_latest_contiguous_smc_window(monkeypatch):
+    import services.smc_breakout as smc
+
+    interval = smc.INTERVAL_MS
+    now_ms = 2_000_000_000_000
+    expected_latest = (now_ms // interval) * interval - interval
+    recent_start = expected_latest - 299 * interval
+
+    def row(timestamp):
+        return {
+            "time": timestamp,
+            "open": 100.0,
+            "high": 102.0,
+            "low": 98.0,
+            "close": 101.0,
+            "volume": 10.0,
+        }
+
+    # The long history contains one old missing interval.
+    history_times = [
+        recent_start - (250 - index) * interval
+        for index in range(250)
+    ]
+    history_times.pop(40)
+    history_rows = [row(timestamp) for timestamp in history_times]
+
+    # The newest 300 closed candles are complete and end at the expected
+    # latest closed 15m timestamp.
+    recent_rows = [
+        row(recent_start + index * interval)
+        for index in range(300)
+    ]
+
+    monkeypatch.setattr(smc.time, "time", lambda: now_ms / 1000.0)
+    monkeypatch.setattr(
+        smc,
+        "get_candles",
+        lambda **kwargs: (
+            history_rows if kwargs["limit"] == smc.CANDLE_LIMIT
+            else recent_rows
+        ),
+    )
+
+    candles = smc._fetch_closed_15m_candles("PF_XBTUSD")
+
+    assert len(candles) >= smc.MIN_CANDLES
+    assert candles[-1].time == expected_latest
+    assert all(
+        current.time - previous.time == interval
+        for previous, current in zip(candles, candles[1:])
+    )
