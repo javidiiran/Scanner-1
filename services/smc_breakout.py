@@ -433,8 +433,8 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
             )
             recent_latest = max(candle.time for candle in recent)
             delay_ms = expected_latest - recent_latest
-            # A lag of one complete 15m candle is acceptable. Any amount
-            # beyond one candle (even a partial second candle) is rejected.
+            # Up to three complete 15m candles of lag are acceptable.
+            # Any amount beyond three candles (even a partial fourth candle) is rejected.
             delay_candles = (
                 0 if delay_ms <= 0
                 else math.ceil(delay_ms / INTERVAL_MS)
@@ -445,12 +445,12 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
                     f"{symbol}: future-dated 15m candle "
                     f"(latest={recent_latest}, expected={expected_latest})"
                 )
-            if delay_candles > 1:
+            if delay_candles > 3:
                 raise RuntimeError(
                     f"{symbol}: delayed recent 15m candles "
                     f"(latest={recent_latest}, expected={expected_latest}, "
                     f"delay_min={delay_ms / 60000:.1f}, "
-                    f"delay_candles={delay_candles}; maximum_allowed=1)"
+                    f"delay_candles={delay_candles}; maximum_allowed=3)"
                 )
 
             # The short-window response is authoritative at the live edge.
