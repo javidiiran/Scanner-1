@@ -136,6 +136,7 @@ def _default_state() -> dict:
         "version": 1,
         "ratings": {
             "last_reported_direction": None,
+            "last_reported_direction_by_symbol": {},
         },
         "smc": {
             "cooldown_until": {},
@@ -759,9 +760,9 @@ def _get_ranked_symbols(
 # TECHNICAL RATINGS ENGINE
 # ============================================================
 
-def _get_btc_ratings() -> Dict[str, dict]:
+def _get_btc_ratings(symbol: str = BTC_SYMBOL) -> Dict[str, dict]:
     """
-    Calculate BTC ratings for every configured display timeframe.
+    Calculate a reference symbol's ratings for every configured display timeframe.
     5m, 15m, 30m and 1h are used for report confirmation.
     All other timeframes are informational/display-only.
     """
@@ -769,12 +770,13 @@ def _get_btc_ratings() -> Dict[str, dict]:
     results = {}
 
     for timeframe in DISPLAY_TIMEFRAMES:
-        logger.info("BTC Technical Ratings: %s (internal calculation)", timeframe)
+        logger.info("%s Technical Ratings: %s (internal calculation)", symbol, timeframe)
         try:
-            result = _fetch_ratings(BTC_SYMBOL, timeframe)
+            result = _fetch_ratings(symbol, timeframe)
             results[timeframe] = result
             logger.info(
-                "BTC Technical Ratings %s | MA=%+.3f (%s) | OSC=%+.3f (%s) | ALL=%+.3f (%s)",
+                "%s Technical Ratings %s | MA=%+.3f (%s) | OSC=%+.3f (%s) | ALL=%+.3f (%s)",
+                symbol,
                 timeframe,
                 result["ma_score"], result["ma_rating"],
                 result["oscillator_score"], result["oscillator_rating"],
@@ -931,7 +933,7 @@ def _get_symbol_ratings(
     return ratings_by_symbol, price_changes
 
 
-def run_ratings_engine(state: dict) -> None:
+def _run_btc_ratings_engine(state: dict) -> None:
     """
     Independent BTC Technical Ratings engine.
 
@@ -1077,6 +1079,106 @@ def run_ratings_engine(state: dict) -> None:
         logger.exception(
             "Could not append the live-status button after Technical Ratings report"
         )
+
+
+
+def _run_xaut_ratings_engine(state: dict) -> None:
+    """
+    Independent XAUT Technical Ratings trigger.
+    A complete reversal across the same four closed-candle trigger
+    timeframes authorizes an XAUT-only report: no BTC or altcoin sections,
+    scans, rankings, or charts are included.
+    """
+    logger.info("Technical Ratings engine: checking XAUT only")
+    xaut_ratings = _get_btc_ratings(XAUT_SYMBOL)
+    direction = _get_btc_confirmed_direction(xaut_ratings)
+
+    ratings_state = state.setdefault("ratings", {})
+    per_symbol = ratings_state.setdefault("last_reported_direction_by_symbol", {})
+    previous_direction = per_symbol.get(XAUT_SYMBOL)
+
+    if direction is None:
+        logger.info("XAUT Technical Ratings trigger timeframes are not aligned")
+        return
+
+    if previous_direction not in ("BUY", "SELL"):
+        per_symbol[XAUT_SYMBOL] = direction
+        save_state(state)
+        logger.info("XAUT Technical Ratings baseline established as %s; no report sent", direction)
+        return
+
+    if previous_direction == direction:
+        logger.info("XAUT Technical Ratings direction unchanged (%s)", direction)
+        return
+
+    ratings_by_symbol, price_changes = _get_symbol_ratings([XAUT_SYMBOL])
+    xaut_ratings_for_report = _normalize_rating_map(xaut_ratings)
+    marker = "🟢" if direction == "BUY" else "🔴"
+    lines = [
+        f"{marker} SCANNER 1 | XAUT TECHNICAL RATINGS",
+        f"دارایی مرجع: طلا | {XAUT_SYMBOL}",
+        f"جهت تأییدشده: {direction}",
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        f"🥇 XAUT — {XAUT_SYMBOL}",
+    ]
+    for timeframe in DISPLAY_TIMEFRAMES:
+        result = xaut_ratings_for_report.get(timeframe)
+        rating = result.get("rating", "UNAVAILABLE") if result else "UNAVAILABLE"
+        score = result.get("overall_score") if result else None
+        if score is not None:
+            try:
+                rating = f"{rating} ({float(score):+.3f})"
+            except (TypeError, ValueError):
+                pass
+        lines.append(f"{timeframe}: {rating}")
+
+    changes = price_changes.get(XAUT_SYMBOL, {})
+    one_hour = changes.get("1h")
+    daily = changes.get("24h")
+    lines.extend([
+        "",
+        f"تغییر ۱ ساعته: {one_hour:+.2f}%" if one_hour is not None else "تغییر ۱ ساعته: ناموجود",
+        f"تغییر ۲۴ ساعته: {daily:+.2f}%" if daily is not None else "تغییر ۲۴ ساعته: ناموجود",
+        "",
+        "تأیید جهت در تایم‌فریم‌های محرک:",
+    ])
+    lines.extend(
+        f"{tf}: {xaut_ratings[tf]['all_rating']}"
+        for tf in TRIGGER_TIMEFRAMES
+    )
+    lines.extend(["", f"زمان گزارش: {_utc_time()}", "Scanner 1 | Kraken Futures"])
+
+    chart_images = _create_report_chart_images([XAUT_SYMBOL], direction)
+    try:
+        send_message("\n".join(lines))
+        if chart_images:
+            send_ordered_images(chart_images)
+    finally:
+        for item in chart_images:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    logger.warning("Could not remove temporary XAUT report chart: %s", path)
+
+    per_symbol[XAUT_SYMBOL] = direction
+    save_state(state)
+    logger.info("XAUT-only Technical Ratings report successfully delivered")
+
+
+def run_ratings_engine(state: dict) -> None:
+    """Run BTC and XAUT Technical Ratings triggers independently."""
+    try:
+        _run_btc_ratings_engine(state)
+    except Exception:
+        logger.exception("BTC Technical Ratings engine failed")
+
+    try:
+        _run_xaut_ratings_engine(state)
+    except Exception:
+        logger.exception("XAUT Technical Ratings engine failed")
 
 
 # ============================================================
