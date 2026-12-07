@@ -150,7 +150,7 @@ def test_all_four_primary_timeframes_must_agree():
     assert _get_btc_confirmed_direction(ratings) is None
 
 
-def test_reports_only_on_complete_four_timeframe_reversals(monkeypatch):
+def test_mismatch_report_once_then_report_when_alignment_returns(monkeypatch):
     import scanner
 
     symbols = [f"PF_TEST{i}USD" for i in range(10)]
@@ -188,27 +188,39 @@ def test_reports_only_on_complete_four_timeframe_reversals(monkeypatch):
     scanner.run_ratings_engine(state)
     assert sent_messages == []
 
-    # Three SELL + one BUY is not a complete reversal.
+    # The first mismatch sends one gray notice immediately.
     for timeframe in ("5m", "15m", "30m"):
         btc_ratings[timeframe]["all_rating"] = "SELL"
     scanner.run_ratings_engine(state)
-    assert sent_messages == []
+    assert len(sent_messages) == 1
+    assert sent_messages[-1].startswith("⚪ ")
+    assert sent_messages[-1].endswith("⚪ وضعیت چهار تایم‌فریم BTC: عدم هم‌جهتی")
+    assert state["ratings"]["last_reported_consensus_state"] == "MIXED"
 
-    # All four SELL: one red report.
-    btc_ratings["1h"]["all_rating"] = "SELL"
+    # Continuing mismatch does not send repeated notices.
     scanner.run_ratings_engine(state)
     assert len(sent_messages) == 1
+
+    # First new alignment after mismatch sends the full red ratings report.
+    btc_ratings["1h"]["all_rating"] = "SELL"
+    scanner.run_ratings_engine(state)
+    assert len(sent_messages) == 2
     assert sent_messages[-1].startswith("🔴 ")
     assert "TECHNICAL RATINGS BODY" in sent_messages[-1]
+    assert sent_messages[-1].endswith("🔴 وضعیت چهار تایم‌فریم BTC: هماهنگی نزولی")
     assert state["ratings"]["last_reported_direction"] == "SELL"
 
-    # Complete reversal back to BUY: one green report.
+    # A stable alignment does not repeat; a full reversal still reports.
+    scanner.run_ratings_engine(state)
+    assert len(sent_messages) == 2
     for timeframe in ("5m", "15m", "30m", "1h"):
         btc_ratings[timeframe]["all_rating"] = "BUY"
     scanner.run_ratings_engine(state)
-    assert len(sent_messages) == 2
+    assert len(sent_messages) == 3
     assert sent_messages[-1].startswith("🟢 ")
+    assert sent_messages[-1].endswith("🟢 وضعیت چهار تایم‌فریم BTC: هماهنگی صعودی")
     assert state["ratings"]["last_reported_direction"] == "BUY"
+
 
 def test_slow_engine_does_not_block_independent_engine_worker(monkeypatch):
     import threading
