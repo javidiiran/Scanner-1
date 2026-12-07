@@ -1063,6 +1063,12 @@ def _run_btc_ratings_engine(state: dict) -> None:
     chart_symbols = [BTC_SYMBOL, *symbols]
     technical_images = _create_report_chart_images(chart_symbols, direction)
     try:
+        # Keep the live-status explanation and button at the top of the report.
+        try:
+            send_manual_status_button()
+        except Exception:
+            logger.exception("Could not place the live-status button before Technical Ratings report")
+
         send_message(message)
         if technical_images:
             send_ordered_images(technical_images)
@@ -1079,11 +1085,6 @@ def _run_btc_ratings_engine(state: dict) -> None:
     ratings_state["last_reported_consensus_state"] = consensus
     save_state(state)
     logger.info("BTC Technical Ratings report successfully delivered")
-
-    try:
-        send_manual_status_button()
-    except Exception:
-        logger.exception("Could not append the live-status button after Technical Ratings report")
 
 
 def _run_xaut_ratings_engine(state: dict) -> None:
