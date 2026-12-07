@@ -933,90 +933,106 @@ def _get_symbol_ratings(
     return ratings_by_symbol, price_changes
 
 
+def _btc_consensus_state(btc_ratings: Dict[str, dict]) -> Optional[str]:
+    """
+    Classify the four BTC trigger timeframes.
+    Returns BUY, SELL, MIXED, or None when any timeframe is unavailable.
+    """
+    directions = []
+    for timeframe in TRIGGER_TIMEFRAMES:
+        result = btc_ratings.get(timeframe)
+        if not result:
+            return None
+        directions.append(get_direction(result.get("all_rating")))
+
+    if directions == ["BUY"] * len(TRIGGER_TIMEFRAMES):
+        return "BUY"
+    if directions == ["SELL"] * len(TRIGGER_TIMEFRAMES):
+        return "SELL"
+    return "MIXED"
+
+
+def _btc_consensus_final_line(consensus: str) -> str:
+    if consensus == "BUY":
+        return "🟢 وضعیت چهار تایم‌فریم BTC: هماهنگی صعودی"
+    if consensus == "SELL":
+        return "🔴 وضعیت چهار تایم‌فریم BTC: هماهنگی نزولی"
+    return "⚪ وضعیت چهار تایم‌فریم BTC: عدم هم‌جهتی"
+
+
+def _send_btc_mismatch_report(btc_ratings: Dict[str, dict]) -> None:
+    """Send exactly one notice when BTC first enters a mixed four-TF state."""
+    lines = [
+        "⚪ SCANNER 1 | BTC TECHNICAL RATINGS",
+        "برای نخستین بار وضعیت عدم هم‌جهتی در چهار تایم‌فریم BTC ثبت شد.",
+        "",
+    ]
+    for timeframe in TRIGGER_TIMEFRAMES:
+        result = btc_ratings.get(timeframe) or {}
+        rating = result.get("all_rating", "UNAVAILABLE")
+        score = _safe_float(result.get("overall_score"))
+        value = f"{rating} ({score:+.3f})" if score is not None else str(rating)
+        lines.append(f"{timeframe}: {value}")
+    lines.extend(["", f"زمان گزارش: {_utc_time()}", _btc_consensus_final_line("MIXED")])
+    send_message("\n".join(lines))
+
+
 def _run_btc_ratings_engine(state: dict) -> None:
     """
-    Independent BTC Technical Ratings engine.
-
-    Send a report only after all four trigger timeframes
-    completely reverse from BUY to SELL or from SELL to BUY.
-
-    The report depends only on BTC Technical Ratings.
+    Report each transition into BTC four-timeframe mismatch, and report
+    again only when alignment returns (or when aligned direction reverses).
+    Missing timeframe data is not treated as a mismatch.
     """
-
-    logger.info(
-        "Technical Ratings engine: checking BTC"
-    )
-
+    logger.info("Technical Ratings engine: checking BTC")
     btc_ratings = _get_btc_ratings()
+    consensus = _btc_consensus_state(btc_ratings)
 
-    direction = _get_btc_confirmed_direction(
-        btc_ratings
-    )
-
-    if direction is None:
-        logger.info(
-            "Technical Ratings: BTC trigger timeframes "
-            "are not aligned"
-        )
+    if consensus is None:
+        logger.info("BTC Technical Ratings: one or more trigger timeframes unavailable")
         return
 
-    previous_direction = state["ratings"].get(
-        "last_reported_direction"
-    )
+    ratings_state = state.setdefault("ratings", {})
+    previous_state = ratings_state.get("last_reported_consensus_state")
+    if previous_state not in ("BUY", "SELL", "MIXED"):
+        # Migrate the previous version's aligned baseline without generating
+        # a duplicate report on the first cycle after deployment.
+        previous_state = ratings_state.get("last_reported_direction")
+        if previous_state not in ("BUY", "SELL"):
+            previous_state = None
 
-    # The first valid four-timeframe alignment establishes the baseline only.
-    # A Telegram report is sent exclusively on a complete BUY <-> SELL reversal.
-    if previous_direction not in ("BUY", "SELL"):
-        state["ratings"]["last_reported_direction"] = direction
+    if consensus == "MIXED":
+        if previous_state == "MIXED":
+            logger.info("BTC Technical Ratings remains mixed; duplicate notice suppressed")
+            return
+        _send_btc_mismatch_report(btc_ratings)
+        ratings_state["last_reported_consensus_state"] = "MIXED"
         save_state(state)
-        logger.info(
-            "Technical Ratings baseline established as %s; no report sent",
-            direction,
-        )
+        logger.info("BTC four-timeframe mismatch report delivered")
         return
 
-    if previous_direction == direction:
-        logger.info(
-            "Technical Ratings: direction unchanged (%s)",
-            direction,
-        )
+    if previous_state == consensus:
+        logger.info("BTC Technical Ratings alignment unchanged (%s)", consensus)
         return
 
-    logger.info(
-        "Technical Ratings confirmed: %s",
-        direction,
-    )
+    # An aligned state is reported when alignment returns after mismatch,
+    # and on the existing BUY <-> SELL reversal transition.
+    if previous_state is None:
+        ratings_state["last_reported_consensus_state"] = consensus
+        ratings_state["last_reported_direction"] = consensus
+        save_state(state)
+        logger.info("BTC Technical Ratings baseline established as %s; no report sent", consensus)
+        return
 
-    ranked_symbols = _get_ranked_symbols(
-        direction,
-        RATINGS_REPORT_SYMBOL_COUNT,
-    )
-
-    symbols = [
-        XAUT_SYMBOL,
-        *ranked_symbols,
-    ]
-
+    direction = consensus
+    ranked_symbols = _get_ranked_symbols(direction, RATINGS_REPORT_SYMBOL_COUNT)
+    symbols = [XAUT_SYMBOL, *ranked_symbols]
     ticker_map = get_ticker_map()
-
-    xaut_available = (
-        XAUT_SYMBOL in ticker_map
-    )
-
+    xaut_available = XAUT_SYMBOL in ticker_map
     if not xaut_available:
-        logger.warning(
-            "XAUT is unavailable; report will mark it unavailable"
-        )
+        logger.warning("XAUT is unavailable; report will mark it unavailable")
 
-    # BTC already has all display timeframe ratings.
-    btc_ratings_for_report = _normalize_rating_map(
-        btc_ratings
-    )
-
-    ratings_by_symbol, price_changes = (
-        _get_symbol_ratings(symbols)
-    )
-
+    btc_ratings_for_report = _normalize_rating_map(btc_ratings)
+    ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
     message = build_ratings_report(
         direction=direction,
         btc_ratings=btc_ratings_for_report,
@@ -1026,30 +1042,24 @@ def _run_btc_ratings_engine(state: dict) -> None:
         xaut_available=xaut_available,
     )
 
-    # Direction marker is the first visible item in the report.
     direction_marker = "🟢" if direction == "BUY" else "🔴"
     message = f"{direction_marker} {message}"
-
-    # Include the trigger state explicitly.
     trigger_summary = "\n".join(
         f"{tf}: {btc_ratings[tf]['all_rating']}"
         for tf in TRIGGER_TIMEFRAMES
     )
-
     message = (
         message
         + "\n\nتأیید جهت بیت‌کوین:\n"
         + trigger_summary
         + f"\n\nزمان گزارش: {_utc_time()}"
+        + "\n"
+        + _btc_consensus_final_line(consensus)
     )
 
-    # Every report chart uses the same price+SMC upper panel and visual-only
-    # 1h Impulse MACD lower panel: BTC + XAUT + the ten ranked symbols.
+    # Keep the existing BTC + XAUT + ranked-symbol chart/report composition.
     chart_symbols = [BTC_SYMBOL, *symbols]
-    technical_images = _create_report_chart_images(
-        chart_symbols,
-        direction,
-    )
+    technical_images = _create_report_chart_images(chart_symbols, direction)
     try:
         send_message(message)
         if technical_images:
@@ -1063,23 +1073,15 @@ def _run_btc_ratings_engine(state: dict) -> None:
                 except OSError:
                     logger.warning("Could not remove temporary BTC report chart: %s", path)
 
-    # Update the Technical Ratings state only after text and images are delivered.
-    state["ratings"]["last_reported_direction"] = (
-        direction
-    )
+    ratings_state["last_reported_direction"] = direction
+    ratings_state["last_reported_consensus_state"] = consensus
     save_state(state)
-
-    logger.info(
-        "Technical Ratings report successfully delivered"
-    )
+    logger.info("BTC Technical Ratings report successfully delivered")
 
     try:
         send_manual_status_button()
     except Exception:
-        logger.exception(
-            "Could not append the live-status button after Technical Ratings report"
-        )
-
+        logger.exception("Could not append the live-status button after Technical Ratings report")
 
 
 def _run_xaut_ratings_engine(state: dict) -> None:
@@ -1169,16 +1171,11 @@ def _run_xaut_ratings_engine(state: dict) -> None:
 
 
 def run_ratings_engine(state: dict) -> None:
-    """Run BTC and XAUT Technical Ratings triggers independently."""
+    """Run the BTC Technical Ratings engine only; XAUT is report-only."""
     try:
         _run_btc_ratings_engine(state)
     except Exception:
         logger.exception("BTC Technical Ratings engine failed")
-
-    try:
-        _run_xaut_ratings_engine(state)
-    except Exception:
-        logger.exception("XAUT Technical Ratings engine failed")
 
 
 # ============================================================
@@ -1304,6 +1301,13 @@ def send_manual_status_report() -> None:
             "BTC TECHNICAL RATINGS",
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
+    # Keep the four-timeframe consensus as the final line of every manual ratings report.
+    if "btc_ratings" in locals():
+        manual_consensus = _btc_consensus_state(btc_ratings)
+        report_sections.append(
+            _btc_consensus_final_line(manual_consensus or "MIXED")
+        )
+
     # Send the complete text before spending time on any chart requests.
     try:
         send_message("\n".join(report_sections))
