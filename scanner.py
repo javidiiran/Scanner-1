@@ -1310,6 +1310,12 @@ def send_manual_status_report() -> None:
         _btc_consensus_final_line(manual_consensus)
     )
 
+    # Keep the live-status explanation and button only at the beginning.
+    try:
+        send_manual_status_button()
+    except Exception:
+        logger.exception("Could not place the live-status button before manual report")
+
     # Send the complete text before spending time on any chart requests.
     try:
         send_message("\n".join(report_sections))
@@ -1348,10 +1354,6 @@ def send_manual_status_report() -> None:
             len(image_items),
         )
 
-    try:
-        send_manual_status_button()
-    except Exception:
-        logger.exception("Could not append the live-status button after manual report")
     finally:
         for item in image_items:
             path = item.get("path")
