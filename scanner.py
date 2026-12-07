@@ -1201,6 +1201,7 @@ def send_manual_status_report() -> None:
     chart_symbols = [BTC_SYMBOL, XAUT_SYMBOL]
 
     # Charts are generated after the 12 report symbols are selected.
+    manual_consensus = None
     try:
         btc_ratings = _get_btc_ratings()
         confirmed_direction = _get_btc_confirmed_direction(btc_ratings)
@@ -1304,11 +1305,9 @@ def send_manual_status_report() -> None:
             f"وضعیت قابل دریافت نبود: {str(exc)[:700]}",
         ])
     # Keep the four-timeframe consensus as the final line of every manual ratings report.
-    if "btc_ratings" in locals():
-        manual_consensus = _btc_consensus_state(btc_ratings)
-        report_sections.append(
-            _btc_consensus_final_line(manual_consensus)
-        )
+    report_sections.append(
+        _btc_consensus_final_line(manual_consensus)
+    )
 
     # Send the complete text before spending time on any chart requests.
     try:
