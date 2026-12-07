@@ -952,12 +952,14 @@ def _btc_consensus_state(btc_ratings: Dict[str, dict]) -> Optional[str]:
     return "MIXED"
 
 
-def _btc_consensus_final_line(consensus: str) -> str:
+def _btc_consensus_final_line(consensus: Optional[str]) -> str:
     if consensus == "BUY":
         return "🟢 وضعیت چهار تایم‌فریم BTC: هماهنگی صعودی"
     if consensus == "SELL":
         return "🔴 وضعیت چهار تایم‌فریم BTC: هماهنگی نزولی"
-    return "⚪ وضعیت چهار تایم‌فریم BTC: عدم هم‌جهتی"
+    if consensus == "MIXED":
+        return "⚪ وضعیت چهار تایم‌فریم BTC: عدم هم‌جهتی"
+    return "⚪ وضعیت چهار تایم‌فریم BTC: داده کافی برای تعیین هم‌جهتی موجود نیست"
 
 
 def _send_btc_mismatch_report(btc_ratings: Dict[str, dict]) -> None:
@@ -1305,7 +1307,7 @@ def send_manual_status_report() -> None:
     if "btc_ratings" in locals():
         manual_consensus = _btc_consensus_state(btc_ratings)
         report_sections.append(
-            _btc_consensus_final_line(manual_consensus or "MIXED")
+            _btc_consensus_final_line(manual_consensus)
         )
 
     # Send the complete text before spending time on any chart requests.
