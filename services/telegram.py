@@ -431,7 +431,8 @@ def send_ordered_images(
 
 def send_manual_status_button() -> dict:
     """
-    Publish the always-current manual-status button as the final chat item.
+    Publish the always-current manual-status button and its explanation
+    before the report content, so the control is visible at the top.
 
     A separate message is required because Telegram media groups do not
     support attaching an inline keyboard to the whole group.
@@ -463,7 +464,8 @@ def send_signal_report(
     """
     Send one complete signal report.
 
-    Text is sent first, then images in supplied order.
+    The live-status explanation and button are sent first, followed by
+    report text and images in supplied order.
     """
 
     direction = direction.upper()
@@ -481,20 +483,20 @@ def send_signal_report(
         direction,
     )
 
-    send_message(message)
-
-    if images:
-        send_ordered_images(images)
-
-    # Keep the manual live-status action as the newest chat item,
-    # after every text and image belonging to this automated report.
+    # Put the live-status explanation and button at the beginning
+    # of each report, before its text and chart images.
     try:
         send_manual_status_button()
     except Exception:
         logger.exception(
-            "Could not append the manual status button after %s report",
+            "Could not place the manual status button before %s report",
             direction,
         )
+
+    send_message(message)
+
+    if images:
+        send_ordered_images(images)
 
     logger.info(
         "%s report delivery completed",
