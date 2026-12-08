@@ -4,20 +4,21 @@
     "last_reported_state": null
   },
   "ratings": {
-    "last_reported_direction": "SELL",
+    "last_reported_direction": "BUY",
     "last_reported_direction_by_symbol": {
       "PF_XAUTUSD": "SELL"
-    }
+    },
+    "last_reported_consensus_state": "MIXED"
   },
   "version": 1,
   "smc": {
     "cooldown_until": {
-      "PF_XAUTUSD": 1796650311450,
-      "PF_XBTUSD": 1796644889830
+      "PF_XAUTUSD": 1796689862415,
+      "PF_XBTUSD": 1796688054878
     },
     "last_alerted_event": {
-      "PF_XAUTUSD": "internal:-1:1796633100000:1796644800000:1796645700000",
-      "PF_XBTUSD": "internal:-1:1796634900000:1796639400000:1796640300000"
+      "PF_XAUTUSD": "internal:1:1796664600000:1796684400000:1796685300000",
+      "PF_XBTUSD": "internal:1:1796678100000:1796682600000:1796683500000"
     }
   }
 }
