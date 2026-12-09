@@ -8,17 +8,17 @@
     "last_reported_direction_by_symbol": {
       "PF_XAUTUSD": "SELL"
     },
-    "last_reported_consensus_state": "MIXED"
+    "last_reported_consensus_state": "BUY"
   },
   "version": 1,
   "smc": {
     "cooldown_until": {
       "PF_XAUTUSD": 1796717820292,
-      "PF_XBTUSD": 1796724948987
+      "PF_XBTUSD": 1796788851514
     },
     "last_alerted_event": {
       "PF_XAUTUSD": "internal:1:1796705100000:1796712300000:1796713200000",
-      "PF_XBTUSD": "internal:1:1796714100000:1796719500000:1796720400000"
+      "PF_XBTUSD": "internal:-1:1796781600000:1796783400000:1796784300000"
     }
   }
 }
