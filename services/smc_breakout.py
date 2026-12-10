@@ -974,11 +974,11 @@ def _run_btc_smc_breakout_engine(
 
     if not btc_event:
         LOG.info("SMC BTC trigger not met; altcoin scan and report suppressed")
-        return
+        return False
 
     if last_alerted.get(BTC_SYMBOL) == btc_event["event_id"]:
         LOG.info("SMC BTC breakout event was already reported; suppressing duplicate")
-        return
+        return False
 
     # Only after BTC has triggered do we discover and scan other contracts.
     try:
@@ -1125,6 +1125,7 @@ def _run_btc_smc_breakout_engine(
             delivered_at + SMC_ALERT_COOLDOWN_MS
         )
         last_alerted[BTC_SYMBOL] = btc_event["event_id"]
+        smc_state["last_reported_direction"] = btc_event["direction"]
         save_state(state)
 
     LOG.info(
@@ -1132,16 +1133,18 @@ def _run_btc_smc_breakout_engine(
         "events in the latest three closed candles; BTC 60-minute cooldown started",
         len(altcoin_events),
     )
+    return True
 
 def run_smc_breakout_engine(
     state: dict,
     save_state: Callable[[dict], None],
     state_lock,
 ) -> None:
-    """Run the BTC-triggered market SMC engine; XAUT cannot trigger alerts."""
+    """Run the BTC-triggered market SMC engine; return True only after report delivery."""
     try:
-        _run_btc_smc_breakout_engine(state, save_state, state_lock)
+        return bool(_run_btc_smc_breakout_engine(state, save_state, state_lock))
     except Exception:
         LOG.exception("BTC SMC engine failed")
+        return False
 
 
