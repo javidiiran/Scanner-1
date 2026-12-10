@@ -61,10 +61,7 @@ from services.telegram import (
     send_ordered_images,
     send_engine_error,
     send_message,
-    send_manual_status_button,
 )
-
-from services.telegram_control import run_telegram_control_loop
 
 from reports.ratings_report import build_ratings_report
 
@@ -1095,6 +1092,64 @@ def run_ratings_engine(state: dict) -> None:
         logger.exception("BTC Technical Ratings engine failed")
 
 
+def send_smc_triggered_technical_ratings_report(direction: str) -> None:
+    """
+    Send a live Technical Ratings snapshot only after an SMC report was delivered.
+    Ratings are informational and never authorize, block, or change SMC alerts.
+    """
+    direction = str(direction).upper()
+    if direction not in ("BUY", "SELL"):
+        logger.error("Skipping SMC-followup Technical Ratings: invalid direction %s", direction)
+        return
+
+    logger.info("Building live Technical Ratings follow-up after SMC %s report", direction)
+    sections = [
+        "📊 SCANNER 1 | TECHNICAL RATINGS — LIVE STATUS",
+        f"این گزارش فقط به‌دنبال گزارش SMC ({direction}) ارسال شده است.",
+        "Technical Ratings در این بخش صرفاً اطلاع‌رسانی است و هیچ شرط سیگنال‌دهی SMC را تغییر نمی‌دهد.",
+        f"زمان محاسبه: {_utc_time()}",
+        "",
+    ]
+    try:
+        btc_ratings = _get_btc_ratings()
+        ranked_symbols = _get_ranked_symbols(direction, RATINGS_REPORT_SYMBOL_COUNT)
+        symbols = [XAUT_SYMBOL, *ranked_symbols]
+        ticker_map = get_ticker_map()
+        xaut_available = XAUT_SYMBOL in ticker_map
+        ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
+        message = build_ratings_report(
+            direction=direction,
+            btc_ratings=_normalize_rating_map(btc_ratings),
+            symbols=symbols,
+            ratings_by_symbol=ratings_by_symbol,
+            price_changes=price_changes,
+            xaut_available=xaut_available,
+        )
+        sections.append(message)
+        sections.extend([
+            "",
+            "━━━━━━━━━━━━━━━━━━",
+            "وضعیت هم‌جهتی BTC (صرفاً اطلاع‌رسانی؛ بدون اثر بر گزارش SMC):",
+        ])
+        for timeframe in TRIGGER_TIMEFRAMES:
+            result = btc_ratings.get(timeframe) or {}
+            sections.append(f"{timeframe}: {result.get('all_rating', 'UNAVAILABLE')}")
+        sections.append(_btc_consensus_final_line(_btc_consensus_state(btc_ratings)))
+    except Exception as exc:
+        logger.exception("Could not build complete Technical Ratings follow-up")
+        sections.extend([
+            "",
+            "وضعیت کامل Technical Ratings در این نوبت قابل دریافت نبود.",
+            f"جزئیات: {str(exc)[:500]}",
+        ])
+
+    try:
+        send_message("\n".join(sections))
+        logger.info("SMC-triggered live Technical Ratings follow-up delivered")
+    except Exception:
+        logger.exception("Could not send SMC-triggered Technical Ratings follow-up")
+
+
 # ============================================================
 # MANUAL STATUS REPORT - Technical Ratings only
 # ============================================================
@@ -1318,12 +1373,18 @@ def _run_engine_safely(
 # ============================================================
 
 def run_smc_breakout_engine(state: dict) -> None:
-    """Independent 15m SMC first-close breakout alert engine."""
-    _run_smc_breakout_engine(
+    """SMC is the sole report trigger; live ratings follow only its delivered report."""
+    report_delivered = _run_smc_breakout_engine(
         state=state,
         save_state=save_state,
         state_lock=STATE_LOCK,
     )
+    if report_delivered:
+        direction = state.get("smc", {}).get("last_reported_direction")
+        if direction not in ("BUY", "SELL"):
+            logger.error("SMC report delivered but its direction was not persisted; ratings follow-up skipped")
+            return
+        send_smc_triggered_technical_ratings_report(direction)
 
 
 # ============================================================
@@ -1337,9 +1398,9 @@ def _run_engine_loop(
     deadline: float,
 ) -> None:
     """
-    Run the Technical Ratings scanner on a fixed cadence.
+    Run the single SMC reporting engine on a fixed cadence.
 
-    Each cycle completes before the next cycle starts, so runs never overlap.
+    Technical Ratings is called synchronously only after successful SMC delivery.
     """
     while RUNNING and time.monotonic() < deadline:
         _run_engine_safely(
@@ -1360,9 +1421,10 @@ def _run_engine_loop(
 
 def run_forever() -> None:
     """
-    Continuous Technical Ratings scanner.
+    Continuous SMC-first Scanner 1.
 
-    - Technical Ratings starts immediately.
+    - SMC is the only automatic reporting trigger.
+    - Technical Ratings follows only a successfully delivered SMC report.
     - No overlapping scan cycles.
     - Clean shutdown at the runtime deadline.
     """
@@ -1396,33 +1458,11 @@ def run_forever() -> None:
         MAX_RUNTIME_SECONDS,
         MAX_RUNTIME_SECONDS / 60,
     )
-    logger.info(
-        "Engine: BTC Technical Ratings trigger %s",
-        ", ".join(TRIGGER_TIMEFRAMES),
-    )
+    logger.info("Reporting engine: BTC-authorized SMC breakout")
+    logger.info("Technical Ratings: live informational follow-up after SMC only")
     logger.info("=" * 60)
 
     workers = [
-        threading.Thread(
-            name="telegram-manual-status-control",
-            target=run_telegram_control_loop,
-            args=(
-                send_manual_status_report,
-                lambda: RUNNING and time.monotonic() < deadline,
-            ),
-            daemon=True,
-        ),
-        threading.Thread(
-            name="technical-ratings-engine",
-            target=_run_engine_loop,
-            args=(
-                "Technical Ratings",
-                run_ratings_engine,
-                state,
-                deadline,
-            ),
-            daemon=True,
-        ),
         threading.Thread(
             name="smc-order-block-breakout-engine",
             target=_run_engine_loop,
