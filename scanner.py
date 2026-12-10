@@ -931,224 +931,9 @@ def _get_symbol_ratings(
     return ratings_by_symbol, price_changes
 
 
-def _btc_consensus_state(btc_ratings: Dict[str, dict]) -> Optional[str]:
-    """
-    Classify the four BTC trigger timeframes.
-    Returns BUY, SELL, MIXED, or None when any timeframe is unavailable.
-    """
-    directions = []
-    for timeframe in TRIGGER_TIMEFRAMES:
-        result = btc_ratings.get(timeframe)
-        if not result:
-            return None
-        directions.append(get_direction(result.get("all_rating")))
-
-    if directions == ["BUY"] * len(TRIGGER_TIMEFRAMES):
-        return "BUY"
-    if directions == ["SELL"] * len(TRIGGER_TIMEFRAMES):
-        return "SELL"
-    return "MIXED"
-
-
-def _btc_consensus_final_line(consensus: Optional[str]) -> str:
-    if consensus == "BUY":
-        return "🟢 وضعیت چهار تایم‌فریم BTC: هماهنگی صعودی"
-    if consensus == "SELL":
-        return "🔴 وضعیت چهار تایم‌فریم BTC: هماهنگی نزولی"
-    if consensus == "MIXED":
-        return "⚪ وضعیت چهار تایم‌فریم BTC: عدم هم‌جهتی"
-    return "⚪ وضعیت چهار تایم‌فریم BTC: داده کافی برای تعیین هم‌جهتی موجود نیست"
-
-
-def _send_btc_mismatch_report(btc_ratings: Dict[str, dict]) -> None:
-    """Send exactly one notice when BTC first enters a mixed four-TF state."""
-    lines = [
-        "⚪ SCANNER 1 | BTC TECHNICAL RATINGS",
-        "برای نخستین بار وضعیت عدم هم‌جهتی در چهار تایم‌فریم BTC ثبت شد.",
-        "",
-    ]
-    for timeframe in TRIGGER_TIMEFRAMES:
-        result = btc_ratings.get(timeframe) or {}
-        rating = result.get("all_rating", "UNAVAILABLE")
-        score = _safe_float(result.get("overall_score"))
-        value = f"{rating} ({score:+.3f})" if score is not None else str(rating)
-        lines.append(f"{timeframe}: {value}")
-    lines.extend(["", f"زمان گزارش: {_utc_time()}", _btc_consensus_final_line("MIXED")])
-    send_message("\n".join(lines))
-
-
-def _run_btc_ratings_engine(state: dict) -> None:
-    """
-    Report each transition into BTC four-timeframe mismatch, and report
-    again only when alignment returns (or when aligned direction reverses).
-    Missing timeframe data is not treated as a mismatch.
-    """
-    logger.info("Technical Ratings engine: checking BTC")
-    btc_ratings = _get_btc_ratings()
-    consensus = _btc_consensus_state(btc_ratings)
-
-    if consensus is None:
-        logger.info("BTC Technical Ratings: one or more trigger timeframes unavailable")
-        return
-
-    ratings_state = state.setdefault("ratings", {})
-    previous_state = ratings_state.get("last_reported_consensus_state")
-    if previous_state not in ("BUY", "SELL", "MIXED"):
-        # Migrate the previous version's aligned baseline without generating
-        # a duplicate report on the first cycle after deployment.
-        previous_state = ratings_state.get("last_reported_direction")
-        if previous_state not in ("BUY", "SELL"):
-            previous_state = None
-
-    if consensus == "MIXED":
-        if previous_state == "MIXED":
-            logger.info("BTC Technical Ratings remains mixed; duplicate notice suppressed")
-            return
-        _send_btc_mismatch_report(btc_ratings)
-        ratings_state["last_reported_consensus_state"] = "MIXED"
-        save_state(state)
-        logger.info("BTC four-timeframe mismatch report delivered")
-        return
-
-    if previous_state == consensus:
-        logger.info("BTC Technical Ratings alignment unchanged (%s)", consensus)
-        return
-
-    # An aligned state is reported when alignment returns after mismatch,
-    # and on the existing BUY <-> SELL reversal transition.
-    if previous_state is None:
-        ratings_state["last_reported_consensus_state"] = consensus
-        ratings_state["last_reported_direction"] = consensus
-        save_state(state)
-        logger.info("BTC Technical Ratings baseline established as %s; no report sent", consensus)
-        return
-
-    direction = consensus
-    ranked_symbols = _get_ranked_symbols(direction, RATINGS_REPORT_SYMBOL_COUNT)
-    symbols = [XAUT_SYMBOL, *ranked_symbols]
-    ticker_map = get_ticker_map()
-    xaut_available = XAUT_SYMBOL in ticker_map
-    if not xaut_available:
-        logger.warning("XAUT is unavailable; report will mark it unavailable")
-
-    btc_ratings_for_report = _normalize_rating_map(btc_ratings)
-    ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
-    message = build_ratings_report(
-        direction=direction,
-        btc_ratings=btc_ratings_for_report,
-        symbols=symbols,
-        ratings_by_symbol=ratings_by_symbol,
-        price_changes=price_changes,
-        xaut_available=xaut_available,
-    )
-
-    direction_marker = "🟢" if direction == "BUY" else "🔴"
-    message = f"{direction_marker} {message}"
-    trigger_summary = "\n".join(
-        f"{tf}: {btc_ratings[tf]['all_rating']}"
-        for tf in TRIGGER_TIMEFRAMES
-    )
-    message = (
-        message
-        + "\n\nتأیید جهت بیت‌کوین:\n"
-        + trigger_summary
-        + f"\n\nزمان گزارش: {_utc_time()}"
-        + "\n"
-        + _btc_consensus_final_line(consensus)
-    )
-
-    # Keep the existing BTC + XAUT + ranked-symbol chart/report composition.
-    chart_symbols = [BTC_SYMBOL, *symbols]
-    technical_images = _create_report_chart_images(chart_symbols, direction)
-    try:
-        # Keep the live-status explanation and button at the top of the report.
-        try:
-            send_manual_status_button()
-        except Exception:
-            logger.exception("Could not place the live-status button before Technical Ratings report")
-
-        send_message(message)
-        if technical_images:
-            send_ordered_images(technical_images)
-    finally:
-        for item in technical_images:
-            path = item.get("path")
-            if path and os.path.isfile(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    logger.warning("Could not remove temporary BTC report chart: %s", path)
-
-    ratings_state["last_reported_direction"] = direction
-    ratings_state["last_reported_consensus_state"] = consensus
-    save_state(state)
-    logger.info("BTC Technical Ratings report successfully delivered")
-
-
 def run_ratings_engine(state: dict) -> None:
-    """Run the BTC Technical Ratings engine only; XAUT is report-only."""
-    try:
-        _run_btc_ratings_engine(state)
-    except Exception:
-        logger.exception("BTC Technical Ratings engine failed")
-
-
-def send_smc_triggered_technical_ratings_report(direction: str) -> None:
-    """
-    Send a live Technical Ratings snapshot only after an SMC report was delivered.
-    Ratings are informational and never authorize, block, or change SMC alerts.
-    """
-    direction = str(direction).upper()
-    if direction not in ("BUY", "SELL"):
-        logger.error("Skipping SMC-followup Technical Ratings: invalid direction %s", direction)
-        return
-
-    logger.info("Building live Technical Ratings follow-up after SMC %s report", direction)
-    sections = [
-        "📊 SCANNER 1 | TECHNICAL RATINGS — LIVE STATUS",
-        f"این گزارش فقط به‌دنبال گزارش SMC ({direction}) ارسال شده است.",
-        "Technical Ratings در این بخش صرفاً اطلاع‌رسانی است و هیچ شرط سیگنال‌دهی SMC را تغییر نمی‌دهد.",
-        f"زمان محاسبه: {_utc_time()}",
-        "",
-    ]
-    try:
-        btc_ratings = _get_btc_ratings()
-        ranked_symbols = _get_ranked_symbols(direction, RATINGS_REPORT_SYMBOL_COUNT)
-        symbols = [XAUT_SYMBOL, *ranked_symbols]
-        ticker_map = get_ticker_map()
-        xaut_available = XAUT_SYMBOL in ticker_map
-        ratings_by_symbol, price_changes = _get_symbol_ratings(symbols)
-        message = build_ratings_report(
-            direction=direction,
-            btc_ratings=_normalize_rating_map(btc_ratings),
-            symbols=symbols,
-            ratings_by_symbol=ratings_by_symbol,
-            price_changes=price_changes,
-            xaut_available=xaut_available,
-        )
-        sections.append(message)
-        sections.extend([
-            "",
-            "━━━━━━━━━━━━━━━━━━",
-            "وضعیت هم‌جهتی BTC (صرفاً اطلاع‌رسانی؛ بدون اثر بر گزارش SMC):",
-        ])
-        for timeframe in TRIGGER_TIMEFRAMES:
-            result = btc_ratings.get(timeframe) or {}
-            sections.append(f"{timeframe}: {result.get('all_rating', 'UNAVAILABLE')}")
-        sections.append(_btc_consensus_final_line(_btc_consensus_state(btc_ratings)))
-    except Exception as exc:
-        logger.exception("Could not build complete Technical Ratings follow-up")
-        sections.extend([
-            "",
-            "وضعیت کامل Technical Ratings در این نوبت قابل دریافت نبود.",
-            f"جزئیات: {str(exc)[:500]}",
-        ])
-
-    try:
-        send_message("\n".join(sections))
-        logger.info("SMC-triggered live Technical Ratings follow-up delivered")
-    except Exception:
-        logger.exception("Could not send SMC-triggered Technical Ratings follow-up")
+    """Technical Ratings reporting is intentionally disabled in Scanner 1."""
+    logger.info("Technical Ratings reporting is disabled; no report will be sent")
 
 
 # ============================================================
@@ -1334,6 +1119,11 @@ def send_manual_status_report() -> None:
                     logger.warning("Could not remove temporary status chart: %s", path)
 
 
+def send_manual_status_report() -> None:
+    """Legacy callback retained safely; Technical Ratings reports are disabled."""
+    logger.info("Manual Technical Ratings report request ignored: reporting is disabled")
+
+
 # ============================================================
 # Scanner execution
 # ============================================================
@@ -1380,12 +1170,7 @@ def run_smc_breakout_engine(state: dict) -> None:
         save_state=save_state,
         state_lock=STATE_LOCK,
     )
-    if report_delivered:
-        direction = state.get("smc", {}).get("last_reported_direction")
-        if direction not in ("BUY", "SELL"):
-            logger.error("SMC report delivered but its direction was not persisted; ratings follow-up skipped")
-            return
-        send_smc_triggered_technical_ratings_report(direction)
+    # Technical Ratings reports and SMC-triggered ratings follow-ups are disabled.
 
 
 # ============================================================
