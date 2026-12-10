@@ -2,8 +2,9 @@
 Scanner 1 - Independent SMC Order-Block first-close breakout alerts.
 
 The LuxAlgo SMC Order Block extraction below is ported from the user's
-Scanner 10.3 implementation. FVGs are disabled. This module does not gate,
-modify, or contribute to the Technical Ratings engine.
+Scanner 10.3 implementation. FVGs are disabled. Technical Ratings are
+calculated only as informational text inside the SMC report; they never gate,
+modify, delay, or authorize an SMC event.
 
 Only fully closed 15-minute Kraken Futures candles are evaluated.
 A breakout is eligible only on the first closed candle AFTER the box's
