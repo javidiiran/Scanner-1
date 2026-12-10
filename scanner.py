@@ -1,9 +1,10 @@
 
 #!/usr/bin/env python3
-"""Scanner 1 - Kraken Futures Technical Ratings reversal scanner.
+"""Scanner 1 - Kraken Futures SMC-first reporting scanner.
 
-Reports are sent only when BTC Technical Ratings on 5m, 15m, 30m and 1h
-reverse completely from BUY to SELL or from SELL to BUY.
+BTC-authorized SMC 15m order-block breakouts are the sole automatic report
+trigger. A live Technical Ratings snapshot is sent only after an SMC report
+has been delivered; ratings are informational and do not gate SMC alerts.
 
 Runtime: immediate first cycle, 120-second default interval, 350-minute
 default maximum runtime, no overlapping scan cycles, clean shutdown.
