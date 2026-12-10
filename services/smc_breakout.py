@@ -943,7 +943,7 @@ def _run_btc_smc_breakout_engine(
     state: dict,
     save_state: Callable[[dict], None],
     state_lock,
-) -> None:
+) -> bool:
     """
     BTC is the sole SMC alert trigger and must break on the latest closed 15m
     candle. Once triggered, every other tradeable perpetual is checked for a
@@ -1139,7 +1139,7 @@ def run_smc_breakout_engine(
     state: dict,
     save_state: Callable[[dict], None],
     state_lock,
-) -> None:
+) -> bool:
     """Run the BTC-triggered market SMC engine; return True only after report delivery."""
     try:
         return bool(_run_btc_smc_breakout_engine(state, save_state, state_lock))
