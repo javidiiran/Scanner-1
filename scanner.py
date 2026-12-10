@@ -981,13 +981,12 @@ def _run_engine_safely(
 # ============================================================
 
 def run_smc_breakout_engine(state: dict) -> None:
-    """SMC is the sole report trigger; live ratings follow only its delivered report."""
-    report_delivered = _run_smc_breakout_engine(
+    """Run the sole active Scanner 1 reporting engine: SMC breakout."""
+    _run_smc_breakout_engine(
         state=state,
         save_state=save_state,
         state_lock=STATE_LOCK,
     )
-    # Technical Ratings reports and SMC-triggered ratings follow-ups are disabled.
 
 
 # ============================================================
