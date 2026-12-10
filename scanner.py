@@ -3,8 +3,7 @@
 """Scanner 1 - Kraken Futures SMC-first reporting scanner.
 
 BTC-authorized SMC 15m order-block breakouts are the sole automatic report
-trigger. A live Technical Ratings snapshot is sent only after an SMC report
-has been delivered; ratings are informational and do not gate SMC alerts.
+trigger. Technical Ratings are display-only context inside the SMC report.
 
 Runtime: immediate first cycle, 120-second default interval, 350-minute
 default maximum runtime, no overlapping scan cycles, clean shutdown.
@@ -28,17 +27,10 @@ from config import (
     BTC_SYMBOL,
     XAUT_SYMBOL,
     SCAN_INTERVAL_SECONDS,
-    RATINGS_TRIGGER_TIMEFRAMES,
-    RATINGS_DISPLAY_TIMEFRAMES,
-    RATINGS_REPORT_SYMBOL_COUNT,
     STATE_FILE,
 )
 
-from indicators.technical_ratings import (
-    calculate_rsi,
-    calculate_technical_ratings,
-    get_direction,
-)
+
 
 from indicators.macd import (
     calculate_impulse_macd as _calculate_impulse_macd_core,
@@ -47,10 +39,6 @@ from indicators.macd import (
 
 from services.market_data import (
     get_candles,
-    get_rating_candles,
-    get_ticker_map,
-    get_top_directional_symbols,
-    get_symbol_changes,
 )
 
 from services.smc_breakout import (
@@ -58,13 +46,8 @@ from services.smc_breakout import (
     create_report_chart as _create_smc_impulse_chart,
 )
 
-from services.telegram import (
-    send_ordered_images,
-    send_engine_error,
-    send_message,
-)
+from services.telegram import send_engine_error
 
-from reports.ratings_report import build_ratings_report
 
 
 # ============================================================
@@ -101,14 +84,6 @@ MAX_RUNTIME_SECONDS = int(
     )
 )
 
-DISPLAY_TIMEFRAMES = tuple(
-    RATINGS_DISPLAY_TIMEFRAMES
-)
-
-TRIGGER_TIMEFRAMES = tuple(
-    RATINGS_TRIGGER_TIMEFRAMES
-)
-
 
 def _handle_shutdown(signum, frame):
     global RUNNING
@@ -132,10 +107,6 @@ signal.signal(signal.SIGTERM, _handle_shutdown)
 def _default_state() -> dict:
     return {
         "version": 1,
-        "ratings": {
-            "last_reported_direction": None,
-            "last_reported_direction_by_symbol": {},
-        },
         "smc": {
             "cooldown_until": {},
             "last_alerted_event": {},
@@ -167,8 +138,9 @@ def load_state() -> dict:
         default = _default_state()
 
         data.pop("macd", None)
+        data.pop("ratings", None)
 
-        for engine in ("ratings", "smc"):
+        for engine in ("smc",):
             if not isinstance(data.get(engine), dict):
                 data[engine] = default[engine].copy()
             else:
@@ -254,107 +226,6 @@ def _safe_float(value) -> Optional[float]:
     except (TypeError, ValueError):
         return None
 
-
-def _rating_with_alias(result: Optional[dict]):
-    """
-    ratings_report.py expects the key 'rating'.
-
-    technical_ratings.py returns 'all_rating'.
-
-    Add an in-memory alias without changing either file.
-    """
-
-    if not result:
-        return None
-
-    normalized = dict(result)
-
-    normalized["rating"] = result.get(
-        "all_rating",
-        "UNAVAILABLE",
-    )
-
-    return normalized
-
-
-def _normalize_rating_map(
-    ratings: Dict[str, dict],
-) -> Dict[str, dict]:
-
-    return {
-        timeframe: _rating_with_alias(result)
-        for timeframe, result in ratings.items()
-    }
-
-
-def _fetch_ratings(
-    symbol: str,
-    timeframe: str,
-) -> dict:
-    """
-    Calculate Technical Ratings from closed candles.
-    """
-
-    candles = get_rating_candles(
-        symbol,
-        timeframe,
-    )
-
-    return calculate_technical_ratings(candles)
-
-
-def _get_1h_change_from_5m(
-    candles: List[dict],
-) -> Optional[float]:
-    """
-    Estimate one-hour change using closed 5m candles.
-
-    Compares the latest closed candle with the close
-    twelve 5m candles earlier.
-    """
-
-    if len(candles) < 13:
-        return None
-
-    previous = _safe_float(
-        candles[-13].get("close")
-    )
-
-    current = _safe_float(
-        candles[-1].get("close")
-    )
-
-    if previous is None or current is None or previous == 0:
-        return None
-
-    return (
-        (current - previous)
-        / previous
-    ) * 100.0
-
-
-def _get_24h_change_map() -> Dict[str, float]:
-    """
-    Fetch 24-hour percentage changes once.
-    """
-
-    result = {}
-
-    for item in get_symbol_changes():
-        symbol = item.get("symbol")
-
-        change = _safe_float(
-            item.get("change24h")
-        )
-
-        if symbol and change is not None:
-            result[symbol] = change
-
-    return result
-
-
-# Impulse MACD chart calculation and rendering
-# ============================================================
 
 def _create_impulse_macd_chart(
     symbol: str,
@@ -548,399 +419,6 @@ def _create_impulse_macd_chart(
 
 
 
-def _create_btc_rsi_chart(candles: List[dict], limit: int = 100, period: int = 14) -> str:
-    """Render BTC RSI(14) from closed one-hour candles."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    if len(candles) < period + 1:
-        raise ValueError("Insufficient closed 1h candles for BTC RSI chart")
-    closes = np.asarray([float(candle["close"]) for candle in candles], dtype=float)
-    rsi_values = calculate_rsi(closes, period=period)
-    start = max(0, len(candles) - limit)
-    visible = rsi_values[start:]
-    x_values = np.arange(start, len(candles))
-    if not np.any(np.isfinite(visible)):
-        raise ValueError("BTC RSI values unavailable")
-
-    fig, ax = plt.subplots(figsize=(12, 5), dpi=130)
-    try:
-        ax.plot(x_values, visible, label=f"RSI ({period})", linewidth=1.8)
-        ax.axhline(70, linestyle="--", linewidth=1.0, alpha=0.75, label="Overbought 70")
-        ax.axhline(30, linestyle="--", linewidth=1.0, alpha=0.75, label="Oversold 30")
-        ax.axhline(50, linestyle=":", linewidth=0.8, alpha=0.6)
-        ax.set_ylim(0, 100)
-        ax.set_title(f"{BTC_SYMBOL} | RSI ({period}) | 1h")
-        ax.set_xlabel("Closed 1h candle index")
-        ax.set_ylabel("RSI")
-        ax.grid(True, alpha=0.25)
-        ax.legend(loc="best")
-        fig.tight_layout()
-        descriptor, path = tempfile.mkstemp(prefix="scanner1_btc_rsi_1h_", suffix=".png")
-        os.close(descriptor)
-        fig.savefig(path, format="png", bbox_inches="tight")
-        return path
-    finally:
-        plt.close(fig)
-
-
-def _create_btc_technical_images() -> List[dict]:
-    """Build only the two BTC 1h images attached to Technical Ratings reports."""
-    try:
-        candles = get_candles(
-            symbol=BTC_SYMBOL,
-            timeframe="1h",
-            limit=300,
-            closed_only=True,
-        )
-    except Exception:
-        logger.exception("Could not retrieve BTC closed 1h candles for report images")
-        return []
-
-    images = []
-    builders = [
-        ("Impulse MACD", lambda: _create_impulse_macd_chart(
-            symbol=BTC_SYMBOL, candles=candles, direction="VISUAL ONLY", limit=100
-        )),
-        ("RSI", lambda: _create_btc_rsi_chart(
-            candles=candles, limit=100, period=14
-        )),
-    ]
-    for label, builder in builders:
-        try:
-            images.append({
-                "symbol": BTC_SYMBOL,
-                "path": builder(),
-                "caption": f"BTC | {label} | 1h",
-            })
-        except Exception:
-            logger.exception("Could not create BTC 1h %s report image", label)
-    return images
-
-
-def _create_impulse_macd_report_charts(
-    symbols: List[str],
-    candles_by_symbol: Dict[str, List[dict]],
-    direction: str,
-) -> List[dict]:
-    """
-    Create one Impulse MACD chart for every report symbol.
-
-    Expected symbols:
-      BTC + XAUT + 10 directional daily movers.
-    """
-
-    image_items = []
-
-    try:
-        for symbol in symbols:
-            candles = candles_by_symbol.get(symbol)
-
-            if not candles:
-                raise RuntimeError(
-                    f"No chart candles available for {symbol}"
-                )
-
-            chart_path = _create_impulse_macd_chart(
-                symbol=symbol,
-                candles=candles,
-                direction=direction,
-                limit=100,
-            )
-
-            image_items.append({
-                "symbol": symbol,
-                "path": chart_path,
-                "caption": (
-                    f"{'🟢' if direction == 'BUY' else '🔴' if direction == 'SELL' else '⚪'} "
-                    f"{direction} | {symbol} | "
-                    "Impulse MACD 1h"
-                ),
-            })
-
-        return image_items
-
-    except Exception:
-        # Remove already-created temporary charts if
-        # a later symbol fails.
-        for item in image_items:
-            path = item.get("path")
-
-            if path and os.path.isfile(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    logger.warning(
-                        "Could not remove temporary chart: %s",
-                        path,
-                    )
-
-        raise
-
-
-def _create_report_chart_images(
-    symbols: List[str],
-    direction: str,
-) -> List[dict]:
-    """
-    Build the same combined SMC + Impulse chart for every report symbol.
-
-    Upper panel: last 50 closed 15m price candles and valid SMC boxes.
-    Lower panel: closed 1h Impulse MACD, visual-only.
-    """
-    image_items = []
-    for symbol in symbols:
-        try:
-            chart_path = _create_smc_impulse_chart(
-                symbol=symbol,
-                direction=direction,
-            )
-            image_items.append({
-                "symbol": symbol,
-                "path": chart_path,
-                "caption": (
-                    f"{'🟢' if direction == 'BUY' else '🔴' if direction == 'SELL' else '⚪'} "
-                    f"{direction} | {symbol} | Price + SMC 15m + Impulse MACD 1h"
-                ),
-            })
-        except Exception:
-            logger.exception(
-                "Could not create combined SMC/Impulse chart for %s",
-                symbol,
-            )
-    return image_items
-
-
-# ============================================================
-# Ranking helpers
-# ============================================================
-# ============================================================
-# Ranking helpers
-# ============================================================
-
-def _get_ranked_symbols(
-    direction: str,
-    count: int,
-) -> List[str]:
-    """
-    Return exactly the requested number of ranked symbols.
-
-    XAUT is excluded by market_data.py because it is
-    reported separately.
-    """
-
-    ranked = get_top_directional_symbols(
-        direction,
-        count=count,
-    )
-
-    symbols = [
-        item["symbol"]
-        for item in ranked
-        if item.get("symbol")
-        and item.get("symbol") != XAUT_SYMBOL
-    ]
-
-    symbols = list(dict.fromkeys(symbols))
-
-    if len(symbols) != count:
-        raise RuntimeError(
-            f"Need {count} ranked symbols, "
-            f"but only {len(symbols)} are available"
-        )
-
-    return symbols
-
-
-# ============================================================
-# TECHNICAL RATINGS ENGINE
-# ============================================================
-
-def _get_btc_ratings(symbol: str = BTC_SYMBOL) -> Dict[str, dict]:
-    """
-    Calculate a reference symbol's ratings for every configured display timeframe.
-    5m, 15m, 30m and 1h are used for report confirmation.
-    All other timeframes are informational/display-only.
-    """
-
-    results = {}
-
-    for timeframe in DISPLAY_TIMEFRAMES:
-        logger.info("%s Technical Ratings: %s (internal calculation)", symbol, timeframe)
-        try:
-            result = _fetch_ratings(symbol, timeframe)
-            results[timeframe] = result
-            logger.info(
-                "%s Technical Ratings %s | MA=%+.3f (%s) | OSC=%+.3f (%s) | ALL=%+.3f (%s)",
-                symbol,
-                timeframe,
-                result["ma_score"], result["ma_rating"],
-                result["oscillator_score"], result["oscillator_rating"],
-                result["overall_score"], result["all_rating"],
-            )
-        except Exception as exc:
-            # A report-only timeframe failure must not stop the independent
-            # BTC trigger timeframes from being calculated and reported.
-            logger.exception(
-                "%s Technical Ratings calculation failed for %s; continuing other timeframes: %s",
-                symbol, timeframe, exc,
-            )
-            results[timeframe] = None
-
-    return results
-
-
-def _get_btc_confirmed_direction(
-    btc_ratings: Dict[str, dict],
-) -> Optional[str]:
-    """
-    Require agreement only across configured primary trigger timeframes.
-
-    Scanner 1 uses exactly:
-    5m, 15m, 30m and 1h.
-
-    Ratings on 4h and 1d remain visible in the report but
-    cannot block or authorize a report.
-
-    STRONG_BUY and BUY are treated as BUY.
-    STRONG_SELL and SELL are treated as SELL.
-    NEUTRAL is never accepted.
-    """
-
-    directions = []
-
-    for timeframe in TRIGGER_TIMEFRAMES:
-        result = btc_ratings.get(timeframe)
-
-        if not result:
-            logger.warning(
-                "BTC Technical Ratings trigger unavailable for %s; cannot confirm direction",
-                timeframe,
-            )
-            return None
-
-        rating = result.get("all_rating")
-
-        direction = get_direction(rating)
-
-        if direction == "NEUTRAL":
-            return None
-
-        directions.append(direction)
-
-    if len(set(directions)) != 1:
-        return None
-
-    direction = directions[0]
-
-    if direction not in ("BUY", "SELL"):
-        return None
-
-    return direction
-
-
-def _get_symbol_ratings(
-    symbols: List[str],
-) -> Tuple[Dict[str, dict], Dict[str, dict]]:
-    """
-    Fetch six timeframe ratings and price changes
-    for XAUT and the ten ranked symbols.
-
-    Individual symbol/timeframe failures are logged.
-    Other symbols continue to be processed.
-    """
-
-    ratings_by_symbol = {}
-    price_changes = {}
-
-    for symbol in symbols:
-        logger.info(
-            "Technical Ratings report data: %s",
-            symbol,
-        )
-
-        symbol_ratings = {}
-
-        one_hour_change = None
-
-        five_minute_candles = None
-
-        try:
-            five_minute_candles = get_rating_candles(
-                symbol,
-                "5m",
-            )
-
-            symbol_ratings["5m"] = (
-                calculate_technical_ratings(
-                    five_minute_candles
-                )
-            )
-
-            one_hour_change = _get_1h_change_from_5m(
-                five_minute_candles
-            )
-
-        except Exception:
-            logger.exception(
-                "Could not calculate %s 5m rating",
-                symbol,
-            )
-
-        for timeframe in DISPLAY_TIMEFRAMES:
-            if timeframe == "5m":
-                continue
-
-            try:
-                symbol_ratings[timeframe] = _fetch_ratings(
-                    symbol,
-                    timeframe,
-                )
-
-            except Exception:
-                logger.exception(
-                    "Could not calculate %s %s rating",
-                    symbol,
-                    timeframe,
-                )
-
-        ratings_by_symbol[symbol] = (
-            _normalize_rating_map(symbol_ratings)
-        )
-
-        price_changes[symbol] = {
-            "1h": one_hour_change,
-            "24h": None,
-        }
-
-    try:
-        changes = _get_24h_change_map()
-
-        for symbol in symbols:
-            price_changes[symbol]["24h"] = (
-                changes.get(symbol)
-            )
-
-    except Exception:
-        logger.exception(
-            "Could not retrieve 24-hour price changes"
-        )
-
-    return ratings_by_symbol, price_changes
-
-
-def run_ratings_engine(state: dict) -> None:
-    """Technical Ratings reporting is intentionally disabled in Scanner 1."""
-    logger.info("Technical Ratings reporting is disabled; no report will be sent")
-
-
-def send_manual_status_report() -> None:
-    """Legacy callback retained safely; Technical Ratings reports are disabled."""
-    logger.info("Manual Technical Ratings report request ignored: reporting is disabled")
-
-
 # ============================================================
 # Scanner execution
 # ============================================================
@@ -1002,7 +480,6 @@ def _run_engine_loop(
     """
     Run the single SMC reporting engine on a fixed cadence.
 
-    Technical Ratings is called synchronously only after successful SMC delivery.
     """
     while RUNNING and time.monotonic() < deadline:
         _run_engine_safely(
@@ -1026,7 +503,6 @@ def run_forever() -> None:
     Continuous SMC-first Scanner 1.
 
     - SMC is the only automatic reporting trigger.
-    - Technical Ratings follows only a successfully delivered SMC report.
     - No overlapping scan cycles.
     - Clean shutdown at the runtime deadline.
     """
@@ -1061,7 +537,6 @@ def run_forever() -> None:
         MAX_RUNTIME_SECONDS / 60,
     )
     logger.info("Reporting engine: BTC-authorized SMC breakout")
-    logger.info("Technical Ratings: live informational follow-up after SMC only")
     logger.info("=" * 60)
 
     workers = [
