@@ -3,11 +3,6 @@ import math
 import numpy as np
 import pytest
 
-from config import (
-    RATINGS_DISPLAY_TIMEFRAMES,
-    RATINGS_TRIGGER_TIMEFRAMES,
-)
-
 from indicators.technical_ratings import (
     calculate_technical_ratings,
     calculate_dmi,
