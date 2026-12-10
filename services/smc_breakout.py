@@ -28,9 +28,11 @@ from services.market_data import (
     get_all_tickers,
     get_all_tradeable_symbols,
     get_candles,
+    get_rating_candles,
 )
 from services.telegram import send_message, send_ordered_images
 from indicators.macd import calculate_impulse_macd
+from indicators.technical_ratings import calculate_technical_ratings
 
 
 LOG = logging.getLogger("scanner1.smc")
@@ -888,6 +890,77 @@ def _build_alert_message(
     return "\n".join(lines).strip()
 
 
+
+RATINGS_TIMEFRAMES = ("5m", "15m", "30m", "1h", "4h", "1d")
+
+
+def _format_smc_rating(result: Optional[dict]) -> str:
+    """Format one informational Technical Rating; never used as a filter."""
+    if not result:
+        return "ناموجود"
+    rating = str(result.get("all_rating", "UNAVAILABLE")).upper()
+    labels = {
+        "STRONG_BUY": "🟢 خرید قوی",
+        "BUY": "🟢 خرید",
+        "NEUTRAL": "⚪ خنثی",
+        "SELL": "🔴 فروش",
+        "STRONG_SELL": "🔴 فروش قوی",
+    }
+    label = labels.get(rating, "ناموجود")
+    score = result.get("overall_score")
+    try:
+        return f"{label} ({float(score):+.3f})" if score is not None else label
+    except (TypeError, ValueError):
+        return label
+
+
+def _build_smc_technical_ratings_section(symbols: list[str]) -> str:
+    """Build informational six-timeframe ratings; never gates or alters SMC."""
+    ordered_symbols = list(dict.fromkeys(symbol for symbol in symbols if symbol))
+    results: dict[tuple[str, str], Optional[dict]] = {}
+
+    def calculate_one(symbol: str, timeframe: str):
+        candles = get_rating_candles(symbol, timeframe)
+        return calculate_technical_ratings(candles)
+
+    tasks = [
+        (symbol, timeframe)
+        for symbol in ordered_symbols
+        for timeframe in RATINGS_TIMEFRAMES
+    ]
+    with ThreadPoolExecutor(
+        max_workers=min(8, max(1, len(tasks))),
+        thread_name_prefix="scanner1-smc-ratings",
+    ) as executor:
+        futures = {
+            executor.submit(calculate_one, symbol, timeframe): (symbol, timeframe)
+            for symbol, timeframe in tasks
+        }
+        for future in as_completed(futures):
+            symbol, timeframe = futures[future]
+            try:
+                results[(symbol, timeframe)] = future.result()
+            except Exception as exc:
+                LOG.warning(
+                    "%s informational Technical Rating unavailable for %s: %s",
+                    symbol, timeframe, exc,
+                )
+                results[(symbol, timeframe)] = None
+
+    lines = [
+        "━━━━━━━━━━━━━━━━━━",
+        "📊 وضعیت اطلاعاتی تکنیکال ریت | شش تایم‌فریم",
+        "این بخش صرفاً نمایشی است و هیچ نقشی در تأیید یا رد سیگنال SMC ندارد.",
+    ]
+    for symbol in ordered_symbols:
+        lines.append(f"\n{symbol}")
+        for timeframe in RATINGS_TIMEFRAMES:
+            lines.append(
+                f"{timeframe}: {_format_smc_rating(results.get((symbol, timeframe)))}"
+            )
+    return "\n".join(lines)
+
+
 def _attach_market_changes(events: list[dict]) -> None:
     """Attach Kraken 24h ticker change and closed-candle 1h change."""
     ticker_changes = {}
@@ -1082,6 +1155,20 @@ def _run_btc_smc_breakout_engine(
             event["chart_path"] = None
 
     message = _build_alert_message(btc_event, altcoin_events)
+    # Display-only ratings for BTC, gold, and the ten highest-ranked SMC-listed altcoins.
+    ratings_symbols = [
+        BTC_SYMBOL,
+        XAUT_SYMBOL,
+        *[event["symbol"] for event in altcoin_events[:10]],
+    ]
+    try:
+        message += "\n\n" + _build_smc_technical_ratings_section(ratings_symbols)
+    except Exception:
+        LOG.exception("Could not build informational Technical Ratings section")
+        message += (
+            "\n\n📊 وضعیت اطلاعاتی تکنیکال ریت: "
+            "به‌دلیل خطای دریافت داده در این چرخه ناموجود است."
+        )
 
     image_items = [
         {
