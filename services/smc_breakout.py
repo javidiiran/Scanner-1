@@ -576,19 +576,35 @@ def _create_smc_50_candle_chart(
             ))
 
         for kind, block in boxes:
+            # The OB price comes from source_index, but the box did not
+            # exist on the chart until created_index (the structure-break bar).
+            # Start drawing at creation time; never backpaint into the source bar.
+            if block.created_index >= len(candles):
+                continue
+
+            breakout = first_post_creation_breakout(block, candles)
+            breakout_index = breakout[0] if breakout is not None else None
+
+            # A box that was already broken before the visible window should
+            # not be painted as if it were still active in the visible period.
+            if breakout_index is not None and breakout_index < start:
+                continue
+
+            box_start = max(0, block.created_index - start)
+            box_end = (
+                min(len(visible) - 1, breakout_index - start)
+                if breakout_index is not None
+                else len(visible) - 1
+            )
+            if box_start > box_end:
+                continue
+
             box_low, box_high = ob_price_bounds(block)
-            box_start = max(0, block.source_index - start)
-            if block.source_index >= len(candles):
-                continue
-            if block.created_index < start:
-                box_start = 0
-            elif block.created_index >= len(candles):
-                continue
             box_color = "#1687ff" if block.bias == 1 else "#e53935"
             kind_label = "Internal" if kind == "internal" else "Swing"
             ax.add_patch(Rectangle(
                 (box_start - 0.35, box_low),
-                max(0.7, len(visible) - box_start - 0.3),
+                max(0.7, box_end - box_start + 0.7),
                 box_high - box_low,
                 facecolor=box_color,
                 edgecolor=box_color,
@@ -605,6 +621,22 @@ def _create_smc_50_candle_chart(
                 va="bottom",
                 zorder=5,
             )
+
+            # Mark the exact first closed candle that broke this box.
+            if breakout is not None:
+                marker_x = breakout_index - start
+                marker_y = visible[marker_x].close
+                ax.scatter(
+                    [marker_x],
+                    [marker_y],
+                    marker="^" if breakout[1] == "BUY" else "v",
+                    s=55,
+                    color=box_color,
+                    edgecolors="black",
+                    linewidths=0.45,
+                    zorder=7,
+                    label=f"{kind_label} {breakout[1]} breakout",
+                )
 
         tick_positions = list(range(0, len(visible), 5))
         tick_labels = [
