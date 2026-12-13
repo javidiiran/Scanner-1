@@ -1,0 +1,34 @@
+name: Scanner 1 - Recovery Watchdog
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: scanner-1-recovery-watchdog
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start Scanner 1 only when no live run exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow_file="scanner1-continuous.yml"
+          active_count="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested" or .status == "in_progress")] | length')"
+          if [[ "$active_count" -gt 0 ]]; then
+            echo "Scanner 1 already has $active_count active or queued run(s); recovery dispatch skipped."
+            exit 0
+          fi
+          echo "No active Scanner 1 run found; dispatching recovery run."
+          gh workflow run "$workflow_file" --ref main
