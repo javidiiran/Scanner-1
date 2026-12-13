@@ -740,8 +740,8 @@ def create_report_chart(
 ) -> str:
     """
     Build the common report chart for any symbol:
-    latest 50 closed 1h price candles with valid SMC boxes above,
-    and visual-only 1h Impulse MACD in the lower panel.
+    latest 50 closed 1h price candles with valid SMC boxes and
+    aligned Impulse MACD, RSI, and volume panels.
     """
     # Report images need enough recent history to calculate the SMC
     # ATR/structure, but do not need the scanner's full 5,000-candle
@@ -777,8 +777,8 @@ def create_report_chart(
     # with no trades; the available closed candles are still chartable.
     boxes = build_all_smc_boxes(candles)
 
-    # Impulse MACD is a visual-only lower panel. Its data/API failure must
-    # never prevent the primary 1h price + SMC chart from being delivered.
+    # Indicator panels are visual-only. Their data/API failure must never
+    # prevent the primary 1h price + SMC chart from being delivered.
     impulse_candles = None
     try:
         impulse_candles = get_candles(
@@ -907,7 +907,7 @@ def _build_alert_message(
 
     lines = [
         "📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT",
-        "فقط کندل‌های بسته‌شده ۱۵ دقیقه‌ای",
+        "فقط کندل‌های بسته‌شده یک‌ساعته",
         "محرک گزارش: شکست معتبر BTC روی آخرین کندل بسته‌شده",
         "",
         f"{marker} {btc_event['direction']} | {btc_event['symbol']} (BTC)",
