@@ -63,6 +63,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Compile all Python files
+        run: python -m compileall -q .
+
+      - name: Run unit and regression tests
+        run: pytest -q
+
+      - name: Smoke test live Kraken Technical Ratings data
+        run: PYTHONPATH=. python scripts/smoke_test_live.py
+
       - name: Run Scanner 1
         run: python -u scanner.py
 
