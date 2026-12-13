@@ -1,4 +1,4 @@
-name: Scanner 1 - Kraken Futures Continuous
+name: Scanner 1 - Three Independent SMC Motors
 
 on:
   push:
@@ -17,93 +17,147 @@ jobs:
   scanner:
     runs-on: ubuntu-latest
     timeout-minutes: 340
-
     env:
       PYTHONUNBUFFERED: "1"
-      PYTHON_VERSION: "3.11"
       SCAN_INTERVAL_SECONDS: "120"
       MAX_RUNTIME_SECONDS: "18000"
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
     steps:
-      - name: Remove stale Scanner 1 workflow runs
+      - name: Cancel legacy independent workflow runs
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          workflow_file="scanner1-continuous.yml"
-          while IFS=$'\t' read -r run_id run_status; do
-            [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
-            case "$run_status" in
-              queued|waiting|pending|requested|in_progress)
-                gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
-                echo "Cancelled previous Scanner 1 run: $run_id ($run_status)"
-                ;;
-
-            esac
-          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow_file/runs?per_page=100" --jq ".workflow_runs[] | select(.run_number < ${GITHUB_RUN_NUMBER} and (.status == \"queued\" or .status == \"waiting\" or .status == \"pending\" or .status == \"requested\" or .status == \"in_progress\")) | [.id, .status] | @tsv")
+          for workflow_file in scanner1-continuous.yml scanner1-15m-continuous.yml scanner1-30m-continuous.yml; do
+            while IFS=$'\t' read -r run_id run_status; do
+              [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
+              case "$run_status" in
+                queued|waiting|pending|requested|in_progress)
+                  gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
+                  echo "Cancelled superseded Scanner 1 run: $run_id ($workflow_file; $run_status)"
+                  ;;
+              esac
+            done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow_file/runs?per_page=100" --jq '.workflow_runs[] | [.id, .status] | @tsv')
+          done
 
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           persist-credentials: true
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            engines/scanner_15m/requirements.txt
+            engines/scanner_30m/requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Compile all Python files
-        run: python -m compileall -q .
+      - name: Compile all three engines
+        run: |
+          python -m compileall -q scanner.py services indicators scripts tests
+          python -m compileall -q engines/scanner_15m
+          python -m compileall -q engines/scanner_30m
 
-      - name: Run unit and regression tests
-        run: pytest -q
+      - name: Run all three regression suites
+        run: |
+          pytest -q
+          (cd engines/scanner_15m && python -m pytest -q)
+          (cd engines/scanner_30m && python -m pytest -q)
 
-      - name: Smoke test live Kraken Technical Ratings data
-        run: PYTHONPATH=. python scripts/smoke_test_live.py
+      - name: Smoke test Kraken data for all three engines
+        run: |
+          PYTHONPATH=. python scripts/smoke_test_live.py
+          (cd engines/scanner_15m && PYTHONPATH=. python scripts/smoke_test_live.py)
+          (cd engines/scanner_30m && PYTHONPATH=. python scripts/smoke_test_live.py)
 
-      - name: Run Scanner 1
-        run: python -u scanner.py
+      - name: Run all three motors concurrently
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          declare -a ENGINE_PIDS=()
 
-      - name: Save updated scanner state
+          stop_engines() {
+            local pid
+            for pid in "${ENGINE_PIDS[@]:-}"; do
+              kill "$pid" 2>/dev/null || true
+            done
+            for pid in "${ENGINE_PIDS[@]:-}"; do
+              wait "$pid" 2>/dev/null || true
+            done
+          }
+          trap stop_engines EXIT INT TERM
+
+          start_engine() {
+            local label="$1"
+            local directory="$2"
+            (
+              cd "$directory"
+              local deadline=$((SECONDS + MAX_RUNTIME_SECONDS))
+              while (( SECONDS < deadline )); do
+                set +e
+                python -u scanner.py 2>&1 | sed -u "s/^/[$label] /"
+                local engine_status=${PIPESTATUS[0]}
+                set -e
+                if (( engine_status != 0 )); then
+                  echo "[$label] scanner process exited with status $engine_status; restarting in 5 seconds."
+                else
+                  echo "[$label] scanner cycle process ended; restarting if runtime remains."
+                fi
+                sleep 5
+              done
+              echo "[$label] five-hour execution window completed."
+            ) &
+            ENGINE_PIDS+=("$!")
+            echo "Started $label motor (PID ${ENGINE_PIDS[-1]})."
+          }
+
+          start_engine "SMC-1H" "."
+          start_engine "SMC-30M" "engines/scanner_30m"
+          start_engine "SMC-15M" "engines/scanner_15m"
+
+          wait_status=0
+          for pid in "${ENGINE_PIDS[@]}"; do
+            wait "$pid" || wait_status=1
+          done
+          exit "$wait_status"
+
+      - name: Save all three independent states
         if: always()
         run: |
-          if [ -f state.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add state.json
-            if ! git diff --cached --quiet; then
-              git commit -m "Update Scanner 1 state [skip ci]"
-              git push
-            else
-              echo "No state changes to save."
-            fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json engines/scanner_15m/state.json engines/scanner_30m/state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Scanner 1 three-motor states [skip ci]"
+            git push
           else
-            echo "state.json was not created; nothing to persist."
+            echo "No Scanner 1 state changes to save."
           fi
 
-      - name: Queue the next Scanner 1 run
-        if: ${{ always() && !cancelled() }}
+      - name: Queue the next combined Scanner 1 run
+        if: ${{ success() && !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_REF: ${{ github.ref_name }}
         run: |
           for attempt in 1 2 3; do
             if gh workflow run scanner1-continuous.yml --ref "$TARGET_REF"; then
-              echo "Next Scanner 1 run queued."
+              echo "Next combined three-motor run queued."
               exit 0
             fi
             echo "Dispatch attempt $attempt failed; retrying..."
             sleep 10
           done
-          echo "Could not queue the next Scanner 1 run after 3 attempts." >&2
+          echo "Could not queue the next combined Scanner 1 run after 3 attempts." >&2
           exit 1
