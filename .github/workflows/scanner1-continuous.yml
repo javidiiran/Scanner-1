@@ -20,7 +20,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
       PYTHON_VERSION: "3.11"
       SCAN_INTERVAL_SECONDS: "120"
-      MAX_RUNTIME_SECONDS: "21000"
+      MAX_RUNTIME_SECONDS: "19800"
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
@@ -39,10 +39,7 @@ jobs:
                 gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
                 echo "Cancelled previous Scanner 1 run: $run_id ($run_status)"
                 ;;
-              completed)
-                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id"
-                echo "Deleted completed Scanner 1 run: $run_id"
-                ;;
+
             esac
           done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow_file/runs?per_page=100" --jq '.workflow_runs[] | [.id, .status] | @tsv')
 
