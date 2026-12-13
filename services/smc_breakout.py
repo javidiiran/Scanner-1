@@ -6,7 +6,7 @@ Scanner 10.3 implementation. FVGs are disabled. Technical Ratings are
 calculated only as informational text inside the SMC report; they never gate,
 modify, delay, or authorize an SMC event.
 
-Only fully closed 15-minute Kraken Futures candles are evaluated.
+Only fully closed 1-hour Kraken Futures candles are evaluated.
 A breakout is eligible only on the first closed candle AFTER the box's
 creation candle: BUY closes above a valid bullish/blue box; SELL closes
 below a valid bearish/red box.
@@ -561,8 +561,8 @@ def _create_smc_50_candle_chart(
         }
         for item in candles
     ]
-    if len(indicator_source) < 43:
-        raise ValueError(f"{symbol}: insufficient 1h history for indicator panels")
+    if len(indicator_source) < visible_count:
+        raise ValueError(f"{symbol}: fewer than 50 closed 1h candles for indicator panels")
 
     highs = [float(item["high"]) for item in indicator_source]
     lows = [float(item["low"]) for item in indicator_source]
@@ -1229,7 +1229,7 @@ def _run_btc_smc_breakout_engine(
             "caption": (
                 f"{'🟢' if event['direction'] == 'BUY' else '🔴'} "
                 f"{event['direction']} | {event['symbol']} | "
-                "SMC OB | 1h | 50 candles + Impulse MACD 1h"
+                "SMC OB | 1h | 50 candles | Impulse MACD + RSI + Volume"
             ),
         }
         for event in chart_events
