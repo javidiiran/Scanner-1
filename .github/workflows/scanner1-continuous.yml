@@ -25,23 +25,18 @@ jobs:
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
     steps:
-      - name: Cancel legacy independent workflow runs
+      - name: Cancel older Scanner 1 workflow runs across all legacy workflow files
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          for workflow_file in scanner1-continuous.yml scanner1-15m-continuous.yml scanner1-30m-continuous.yml; do
-            while IFS=$'\t' read -r run_id run_status; do
-              [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
-              case "$run_status" in
-                queued|waiting|pending|requested|in_progress)
-                  gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
-                  echo "Cancelled superseded Scanner 1 run: $run_id ($workflow_file; $run_status)"
-                  ;;
-              esac
-            done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow_file/runs?per_page=100" --jq '.workflow_runs[] | [.id, .status] | @tsv')
-          done
+          current_created_at="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at')"
+          while IFS=$'\\t' read -r run_id run_path run_status; do
+            [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
+            echo "Cancelled older Scanner 1 run: $run_id ($run_path; $run_status)"
+          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100" --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and (.path | startswith(\".github/workflows/scanner1-\")) and .created_at < \"${current_created_at}\" and (.status == \"queued\" or .status == \"waiting\" or .status == \"pending\" or .status == \"requested\" or .status == \"in_progress\")) | [.id, .path, .status] | @tsv")
 
       - name: Checkout repository
         uses: actions/checkout@v4
