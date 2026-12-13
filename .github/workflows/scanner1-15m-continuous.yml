@@ -17,9 +17,6 @@ jobs:
   scanner:
     runs-on: ubuntu-latest
     timeout-minutes: 340
-    defaults:
-      run:
-        working-directory: engines/scanner_15m
     env:
       PYTHONUNBUFFERED: "1"
       SCAN_INTERVAL_SECONDS: "120"
@@ -58,24 +55,30 @@ jobs:
           cache-dependency-path: engines/scanner_15m/requirements.txt
 
       - name: Install dependencies
+        working-directory: engines/scanner_15m
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Compile 15m motor
+        working-directory: engines/scanner_15m
         run: python -m compileall -q .
 
       - name: Run 15m regression tests
+        working-directory: engines/scanner_15m
         run: pytest -q
 
       - name: Smoke test live Kraken data
+        working-directory: engines/scanner_15m
         run: PYTHONPATH=. python scripts/smoke_test_live.py
 
       - name: Run 15m Scanner 1
+        working-directory: engines/scanner_15m
         run: python -u scanner.py
 
       - name: Save only 15m state
         if: always()
+        working-directory: engines/scanner_15m
         run: |
           if [ -f state.json ]; then
             git -C ../../ config user.name "github-actions[bot]"
