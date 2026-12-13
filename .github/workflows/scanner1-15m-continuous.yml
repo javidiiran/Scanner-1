@@ -40,7 +40,7 @@ jobs:
                 echo "Cancelled previous 15m run: $run_id ($run_status)"
                 ;;
             esac
-          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow_file/runs?per_page=100" --jq '.workflow_runs[] | [.id, .status] | @tsv')
+          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow_file/runs?per_page=100" --jq ".workflow_runs[] | select(.run_number < ${GITHUB_RUN_NUMBER} and (.status == \"queued\" or .status == \"waiting\" or .status == \"pending\" or .status == \"requested\" or .status == \"in_progress\")) | [.id, .status] | @tsv")
 
       - name: Checkout repository
         uses: actions/checkout@v4
