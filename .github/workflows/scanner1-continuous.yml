@@ -1,6 +1,8 @@
 name: Scanner 1 - Kraken Futures Continuous
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
