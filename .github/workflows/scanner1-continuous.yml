@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           current_created_at="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at')"
-          while IFS= read -r run_id run_path run_status; do
+          while read -r run_id run_path run_status; do
             [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
             gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
             echo "Cancelled older Scanner 1 run: $run_id ($run_path; $run_status)"
