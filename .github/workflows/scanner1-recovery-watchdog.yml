@@ -42,9 +42,23 @@ jobs:
                 && echo "Deleted old run $run_id ($run_path)" \
                 || echo "Delete failed for $run_id; will retry next supervisor cycle." >&2
             else
-              gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" \
-                && echo "Cancelled old active run $run_id ($run_path)" \
-                || echo "Cancel failed for $run_id; will retry next supervisor cycle." >&2
+              if gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel"; then
+                echo "Cancelled old active run $run_id ($run_path); waiting for completion."
+                for attempt in {1..15}; do
+                  status="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id" --jq .status 2>/dev/null || echo unknown)"
+                  [[ "$status" == "completed" ]] && break
+                  sleep 2
+                done
+                if [[ "$status" == "completed" ]]; then
+                  gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id" \
+                    && echo "Deleted cancelled old run $run_id" \
+                    || echo "Delete failed for cancelled run $run_id; retrying next cycle." >&2
+                else
+                  echo "Old run $run_id has not completed yet; retrying next cycle." >&2
+                fi
+              else
+                echo "Cancel failed for $run_id; will retry next supervisor cycle." >&2
+              fi
             fi
           done < <(jq -r '.[] | select(.path | startswith(".github/workflows/scanner1-")) | [.id, .path, .status] | @tsv' <<< "$all_runs")
 
