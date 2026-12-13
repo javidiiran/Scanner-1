@@ -9,18 +9,18 @@ permissions:
 
 concurrency:
   group: scanner-1
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   scanner:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 340
 
     env:
       PYTHONUNBUFFERED: "1"
       PYTHON_VERSION: "3.11"
       SCAN_INTERVAL_SECONDS: "120"
-      MAX_RUNTIME_SECONDS: "19800"
+      MAX_RUNTIME_SECONDS: "18000"
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
