@@ -18,35 +18,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Keep the newest Scanner 1 engine run and remove older runs
+      - name: Keep only the newest main and supervisor runs
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          all_repo_runs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100")"
-          scanner_runs="$(jq '[.[] | .workflow_runs[] | select(.path | startswith(".github/workflows/scanner1-"))]' <<< "$all_repo_runs")"
-          latest_main_run_id="$(jq -r '[.[] | select(.path == ".github/workflows/scanner1-continuous.yml")] | sort_by(.created_at) | last | .id // empty' <<< "$scanner_runs")"
-          latest_supervisor_run_id="$(jq -r '[.[] | select(.path == ".github/workflows/scanner1-recovery-watchdog.yml")] | sort_by(.created_at) | last | .id // empty' <<< "$scanner_runs")"
-          if [[ -n "$latest_main_run_id" || -n "$latest_supervisor_run_id" ]]; then
-            echo "Preserving newest main run: $latest_main_run_id; newest supervisor run: $latest_supervisor_run_id"
-            echo "Preserving newest main Scanner 1 run: $latest_run_id"
-              [[ -z "$run_id" || "$run_id" == "$latest_main_run_id" || "$run_id" == "$latest_supervisor_run_id" ]] && continue
-              [[ -z "$run_id" || "$run_id" == "$latest_run_id" ]] && continue
-              if [[ "$run_status" == "completed" ]]; then
-                if gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id"; then
-                  echo "Deleted older Scanner 1 run: $run_id ($run_path)"
-                else
-                  echo "Could not delete old run $run_id; continuing cleanup." >&2
-                fi
-              elif [[ "$run_status" != "completed" && "$run_path" != ".github/workflows/scanner1-continuous.yml" ]]; then
-                gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
-                echo "Cancelled obsolete legacy engine run: $run_id ($run_path)"
-              fi
-            done < <(jq -r '.[] | [.id, .path, .status] | @tsv' <<< "$scanner_runs")
-          else
-            echo "No previous Scanner 1 engine runs found."
-          fi
+          all_runs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100" | jq '[.[] | .workflow_runs[]]')"
+          latest_main="$(jq -r '[.[] | select(.path == ".github/workflows/scanner1-continuous.yml")] | sort_by(.created_at) | last | .id // empty' <<< "$all_runs")"
+          latest_supervisor="$(jq -r '[.[] | select(.path == ".github/workflows/scanner1-recovery-watchdog.yml")] | sort_by(.created_at) | last | .id // empty' <<< "$all_runs")"
+          echo "Keep main=$latest_main supervisor=$latest_supervisor"
+
+          while IFS=$'\t' read -r run_id run_path run_status; do
+            [[ -z "$run_id" ]] && continue
+            if [[ "$run_id" == "$latest_main" || "$run_id" == "$latest_supervisor" ]]; then
+              continue
+            fi
+            if [[ "$run_status" == "completed" ]]; then
+              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id" \
+                && echo "Deleted old run $run_id ($run_path)" \
+                || echo "Delete failed for $run_id; will retry next supervisor cycle." >&2
+            else
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" \
+                && echo "Cancelled old active run $run_id ($run_path)" \
+                || echo "Cancel failed for $run_id; will retry next supervisor cycle." >&2
+            fi
+          done < <(jq -r '.[] | select(.path | startswith(".github/workflows/scanner1-")) | [.id, .path, .status] | @tsv' <<< "$all_runs")
 
       - name: Recover the main scanner if it is not running
         env:
@@ -55,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           workflow_file="scanner1-continuous.yml"
-          active_count="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs?per_page=100" --jq '[.[] | .workflow_runs[] | select(.status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested" or .status == "in_progress")] | length')"
+          active_count="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs?per_page=100" | jq '[.[] | .workflow_runs[] | select(.status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested" or .status == "in_progress")] | length')"
           if [[ "$active_count" -gt 0 ]]; then
             echo "Main Scanner 1 has $active_count active/queued run(s); no duplicate will be started."
             exit 0
