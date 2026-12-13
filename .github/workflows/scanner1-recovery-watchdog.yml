@@ -26,10 +26,10 @@ jobs:
           set -euo pipefail
           all_repo_runs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100")"
           scanner_runs="$(jq '[.[] | .workflow_runs[] | select(.path | startswith(".github/workflows/scanner1-")) | select(.path != ".github/workflows/scanner1-recovery-watchdog.yml")]' <<< "$all_repo_runs")"
-          latest_run_id="$(jq -r 'sort_by(.created_at) | last | .id // empty' <<< "$scanner_runs")"
+          latest_run_id="$(jq -r '[.[] | select(.path == ".github/workflows/scanner1-continuous.yml")] | sort_by(.created_at) | last | .id // empty' <<< "$scanner_runs")"
 
           if [[ -n "$latest_run_id" ]]; then
-            echo "Preserving newest Scanner 1 engine run: $latest_run_id"
+            echo "Preserving newest main Scanner 1 run: $latest_run_id"
             while IFS=$'\t' read -r run_id run_path run_status; do
               [[ -z "$run_id" || "$run_id" == "$latest_run_id" ]] && continue
               if [[ "$run_status" == "completed" ]]; then
@@ -38,7 +38,7 @@ jobs:
                 else
                   echo "Could not delete old run $run_id; continuing cleanup." >&2
                 fi
-              elif [[ "$run_path" != ".github/workflows/scanner1-continuous.yml" ]]; then
+              elif [[ "$run_status" != "completed" && "$run_path" != ".github/workflows/scanner1-continuous.yml" ]]; then
                 gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/$run_id/cancel" || true
                 echo "Cancelled obsolete legacy engine run: $run_id ($run_path)"
               fi
