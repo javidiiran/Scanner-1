@@ -498,12 +498,12 @@ def _fetch_closed_smc_candles(symbol: str) -> list[Candle]:
 
             if len(candles) < MIN_CANDLES:
                 raise RuntimeError(
-                    f"{symbol}: newest contiguous 1h segment is too short "
+                    f"{symbol}: newest contiguous 30m segment is too short "
                     f"after candle gap ({len(candles)}; need {MIN_CANDLES})"
                 )
 
             LOG.info(
-                "%s: SMC 1h data verified; latest_closed=%s; "
+                "%s: SMC 30m data verified; latest_closed=%s; "
                 "large_history_latest=%s; recent_window_latest=%s; "
                 "contiguous_candles=%d",
                 symbol,
@@ -702,7 +702,7 @@ def _create_smc_50_candle_chart(
         impulse_ax.plot(x_values, visible_md, linewidth=1.5, label="Impulse MD")
         impulse_ax.plot(x_values, visible_signal, linewidth=1.3, label="Impulse Signal")
         impulse_ax.axhline(0, linewidth=0.8, alpha=0.6)
-        impulse_ax.set_title("Impulse MACD (LazyBear) | 1h")
+        impulse_ax.set_title("Impulse MACD (LazyBear) | 30m")
         impulse_ax.grid(True, alpha=0.22)
         impulse_ax.legend(loc="upper left", fontsize=8, ncol=3)
 
@@ -712,7 +712,7 @@ def _create_smc_50_candle_chart(
         rsi_ax.axhline(50, linestyle=":", linewidth=0.8, alpha=0.6)
         rsi_ax.axhline(30, linestyle="--", linewidth=0.8, alpha=0.7)
         rsi_ax.set_ylim(0, 100)
-        rsi_ax.set_title("RSI 14 | 1h")
+        rsi_ax.set_title("RSI 14 | 30m")
         rsi_ax.grid(True, alpha=0.22)
         rsi_ax.legend(loc="upper left", fontsize=8)
 
@@ -721,7 +721,7 @@ def _create_smc_50_candle_chart(
             for candle in visible
         ]
         volume_ax.bar(x_values, volumes, color=volume_colors, width=0.68, alpha=0.65)
-        volume_ax.set_title("Volume | 1h")
+        volume_ax.set_title("Volume | 30m")
         volume_ax.set_ylabel("Volume")
         volume_ax.grid(True, alpha=0.22)
         volume_ax.set_xlabel("UTC time")
