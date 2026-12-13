@@ -38,8 +38,8 @@ from indicators.technical_ratings import calculate_technical_ratings
 
 LOG = logging.getLogger("scanner1.smc")
 
-TF = "15m"
-INTERVAL_MS = 900_000
+TF = "1h"
+INTERVAL_MS = 3_600_000
 CANDLE_LIMIT = 5000
 MIN_CANDLES = 220
 SMC_OB_ATR_LENGTH = 200
@@ -377,7 +377,7 @@ def first_post_creation_breakout(
     return None
 
 
-def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
+def _fetch_closed_1h_candles(symbol: str) -> list[Candle]:
     """
     Fetch full SMC history, but verify the live edge independently.
 
@@ -422,11 +422,11 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
 
             if len(history) < MIN_CANDLES:
                 raise RuntimeError(
-                    f"{symbol}: insufficient closed 15m history ({len(history)})"
+                    f"{symbol}: insufficient closed 1h history ({len(history)})"
                 )
             if len(recent) < MIN_CANDLES:
                 raise RuntimeError(
-                    f"{symbol}: insufficient recent closed 15m candles ({len(recent)})"
+                    f"{symbol}: insufficient recent closed 1h candles ({len(recent)})"
                 )
 
             now_ms = int(time.time() * 1000)
@@ -436,7 +436,7 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
             )
             recent_latest = max(candle.time for candle in recent)
             delay_ms = expected_latest - recent_latest
-            # Up to three complete 15m candles of lag are acceptable.
+            # Up to three complete 1h candles of lag are acceptable.
             # Any amount beyond three candles (even a partial fourth candle) is rejected.
             delay_candles = (
                 0 if delay_ms <= 0
@@ -445,12 +445,12 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
 
             if delay_ms < 0:
                 raise RuntimeError(
-                    f"{symbol}: future-dated 15m candle "
+                    f"{symbol}: future-dated 1h candle "
                     f"(latest={recent_latest}, expected={expected_latest})"
                 )
             if delay_candles > 3:
                 raise RuntimeError(
-                    f"{symbol}: delayed recent 15m candles "
+                    f"{symbol}: delayed recent 1h candles "
                     f"(latest={recent_latest}, expected={expected_latest}, "
                     f"delay_min={delay_ms / 60000:.1f}, "
                     f"delay_candles={delay_candles}; maximum_allowed=3)"
@@ -465,7 +465,7 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
 
             if len(candles) < MIN_CANDLES:
                 raise RuntimeError(
-                    f"{symbol}: insufficient merged closed 15m candles ({len(candles)})"
+                    f"{symbol}: insufficient merged closed 1h candles ({len(candles)})"
                 )
 
             # Older Kraken history can contain missing intervals even when
@@ -479,7 +479,7 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
                 current = candles[index]
                 if current.time <= previous.time:
                     raise RuntimeError(
-                        f"{symbol}: non-increasing 15m candle timestamps"
+                        f"{symbol}: non-increasing 1h candle timestamps"
                     )
                 if current.time - previous.time != INTERVAL_MS:
                     gap_positions.append(index)
@@ -489,7 +489,7 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
                 discarded = last_gap
                 candles = candles[last_gap:]
                 LOG.warning(
-                    "%s: ignored %d older 15m candles before historical gap; "
+                    "%s: ignored %d older 1h candles before historical gap; "
                     "using newest contiguous segment (%d candles)",
                     symbol,
                     discarded,
@@ -498,12 +498,12 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
 
             if len(candles) < MIN_CANDLES:
                 raise RuntimeError(
-                    f"{symbol}: newest contiguous 15m segment is too short "
+                    f"{symbol}: newest contiguous 1h segment is too short "
                     f"after candle gap ({len(candles)}; need {MIN_CANDLES})"
                 )
 
             LOG.info(
-                "%s: SMC 15m data verified; latest_closed=%s; "
+                "%s: SMC 1h data verified; latest_closed=%s; "
                 "large_history_latest=%s; recent_window_latest=%s; "
                 "contiguous_candles=%d",
                 symbol,
@@ -527,7 +527,7 @@ def _fetch_closed_15m_candles(symbol: str) -> list[Candle]:
 
     raise RuntimeError(
         str(last_error) if last_error else
-        f"{symbol}: closed 15m candle fetch failed"
+        f"{symbol}: closed 1h candle fetch failed"
     )
 
 
@@ -538,23 +538,81 @@ def _create_smc_50_candle_chart(
     direction: str,
     impulse_candles: Optional[list[dict]] = None,
 ) -> str:
-    """Render the latest 50 closed 15m candles with currently valid SMC OBs."""
+    """Render 50 closed 1h candles with SMC boxes and aligned indicator panels."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
+    import numpy as np
 
     visible_count = 50
     start = max(0, len(candles) - visible_count)
     visible = candles[start:]
     if len(visible) < visible_count:
-        raise ValueError(f"{symbol}: fewer than 50 closed candles for SMC chart")
+        raise ValueError(f"{symbol}: fewer than 50 closed 1h candles for SMC chart")
 
-    fig, (ax, impulse_ax) = plt.subplots(
-        2, 1,
-        figsize=(13, 9),
-        dpi=130,
-        gridspec_kw={"height_ratios": [3, 1]},
+    # Use the same 1h price history for the lower indicator panels.
+    indicator_source = impulse_candles or [
+        {
+            "high": item.high,
+            "low": item.low,
+            "close": item.close,
+            "volume": item.volume,
+        }
+        for item in candles
+    ]
+    if len(indicator_source) < 43:
+        raise ValueError(f"{symbol}: insufficient 1h history for indicator panels")
+
+    highs = [float(item["high"]) for item in indicator_source]
+    lows = [float(item["low"]) for item in indicator_source]
+    closes = [float(item["close"]) for item in indicator_source]
+    md, signal_line, histogram = calculate_impulse_macd(
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        length_ma=34,
+        length_signal=9,
+    )
+    indicator_start = max(0, len(indicator_source) - visible_count)
+    visible_md = md[indicator_start:]
+    visible_signal = signal_line[indicator_start:]
+    visible_histogram = histogram[indicator_start:]
+    if len(visible_md) != visible_count:
+        raise ValueError(f"{symbol}: 1h Impulse MACD does not align to 50 candles")
+
+    # RSI(14), calculated on the full closed-candle history before cropping.
+    changes = np.diff(np.asarray(closes, dtype=float), prepend=np.nan)
+    gains = np.where(np.isfinite(changes), np.maximum(changes, 0.0), 0.0)
+    losses = np.where(np.isfinite(changes), np.maximum(-changes, 0.0), 0.0)
+    avg_gain = np.full(len(closes), np.nan, dtype=float)
+    avg_loss = np.full(len(closes), np.nan, dtype=float)
+    if len(closes) >= 15:
+        avg_gain[14] = float(np.mean(gains[1:15]))
+        avg_loss[14] = float(np.mean(losses[1:15]))
+        for index in range(15, len(closes)):
+            avg_gain[index] = (avg_gain[index - 1] * 13 + gains[index]) / 14
+            avg_loss[index] = (avg_loss[index - 1] * 13 + losses[index]) / 14
+    rsi = np.full(len(closes), 50.0, dtype=float)
+    valid = np.isfinite(avg_gain) & np.isfinite(avg_loss)
+    nonzero_loss = valid & (avg_loss > 0)
+    rsi[nonzero_loss] = 100.0 - (
+        100.0 / (1.0 + avg_gain[nonzero_loss] / avg_loss[nonzero_loss])
+    )
+    zero_loss = valid & (avg_loss == 0) & (avg_gain > 0)
+    rsi[zero_loss] = 100.0
+    flat = valid & (avg_loss == 0) & (avg_gain == 0)
+    rsi[flat] = 50.0
+    visible_rsi = rsi[-visible_count:]
+
+    volumes = [float(item.volume) for item in visible]
+    x_values = list(range(visible_count))
+    fig, (ax, impulse_ax, rsi_ax, volume_ax) = plt.subplots(
+        4, 1,
+        figsize=(14, 13),
+        dpi=140,
+        sharex=True,
+        gridspec_kw={"height_ratios": [3.2, 1.5, 1.0, 0.9]},
     )
     try:
         for x, candle in enumerate(visible):
@@ -576,20 +634,12 @@ def _create_smc_50_candle_chart(
             ))
 
         for kind, block in boxes:
-            # The OB price comes from source_index, but the box did not
-            # exist on the chart until created_index (the structure-break bar).
-            # Start drawing at creation time; never backpaint into the source bar.
             if block.created_index >= len(candles):
                 continue
-
             breakout = first_post_creation_breakout(block, candles)
             breakout_index = breakout[0] if breakout is not None else None
-
-            # A box that was already broken before the visible window should
-            # not be painted as if it were still active in the visible period.
             if breakout_index is not None and breakout_index < start:
                 continue
-
             box_start = max(0, block.created_index - start)
             box_end = (
                 min(len(visible) - 1, breakout_index - start)
@@ -598,7 +648,6 @@ def _create_smc_50_candle_chart(
             )
             if box_start > box_end:
                 continue
-
             box_low, box_high = ob_price_bounds(block)
             box_color = "#1687ff" if block.bias == 1 else "#e53935"
             kind_label = "Internal" if kind == "internal" else "Swing"
@@ -613,32 +662,22 @@ def _create_smc_50_candle_chart(
                 zorder=1,
             ))
             ax.text(
-                box_start + 0.2,
-                box_high,
+                box_start + 0.2, box_high,
                 f"{kind_label} {'Bullish' if block.bias == 1 else 'Bearish'} OB",
-                fontsize=7,
-                color=box_color,
-                va="bottom",
-                zorder=5,
+                fontsize=7, color=box_color, va="bottom", zorder=5,
             )
-
-            # Mark the exact first closed candle that broke this box.
             if breakout is not None:
                 marker_x = breakout_index - start
                 marker_y = visible[marker_x].close
                 ax.scatter(
-                    [marker_x],
-                    [marker_y],
+                    [marker_x], [marker_y],
                     marker="^" if breakout[1] == "BUY" else "v",
-                    s=55,
-                    color=box_color,
-                    edgecolors="black",
-                    linewidths=0.45,
-                    zorder=7,
+                    s=65, color=box_color, edgecolors="black",
+                    linewidths=0.45, zorder=7,
                     label=f"{kind_label} {breakout[1]} breakout",
                 )
 
-        tick_positions = list(range(0, len(visible), 5))
+        tick_positions = list(range(0, visible_count, 5))
         tick_labels = [
             datetime.fromtimestamp(visible[i].time / 1000, tz=timezone.utc).strftime("%m-%d %H:%M")
             for i in tick_positions
@@ -646,74 +685,54 @@ def _create_smc_50_candle_chart(
         ax.set_xticks(tick_positions)
         ax.set_xticklabels(tick_labels, rotation=35, ha="right")
         ax.set_title(
-            f"{symbol} | Price + Valid SMC Order Blocks | 15m | "
+            f"{symbol} | Price + SMC Order Blocks | 1h | "
             f"Last 50 closed candles | {direction}"
         )
-        ax.set_xlabel("UTC time")
         ax.set_ylabel("Price")
         ax.grid(True, alpha=0.22)
 
-        # The lower panel is visual-only LazyBear Impulse MACD on closed 1h candles.
-        if impulse_candles and len(impulse_candles) >= 43:
-            highs = [float(item["high"]) for item in impulse_candles]
-            lows = [float(item["low"]) for item in impulse_candles]
-            closes = [float(item["close"]) for item in impulse_candles]
-            md, signal_line, histogram = calculate_impulse_macd(
-                highs=highs,
-                lows=lows,
-                closes=closes,
-                length_ma=34,
-                length_signal=9,
-            )
-            impulse_start = max(0, len(impulse_candles) - 100)
-            impulse_x = list(range(impulse_start, len(impulse_candles)))
-            visible_md = md[impulse_start:]
-            visible_signal = signal_line[impulse_start:]
-            visible_histogram = histogram[impulse_start:]
-            impulse_ax.bar(
-                impulse_x,
-                visible_histogram,
-                width=0.65,
-                alpha=0.35,
-                label="Impulse Histogram",
-            )
-            impulse_ax.plot(
-                impulse_x,
-                visible_md,
-                linewidth=1.5,
-                label="Impulse MD",
-            )
-            impulse_ax.plot(
-                impulse_x,
-                visible_signal,
-                linewidth=1.3,
-                label="Impulse Signal",
-            )
-            impulse_ax.axhline(0, linewidth=0.8, alpha=0.6)
-            impulse_ax.set_title(f"{symbol} | Impulse MACD | 1h (visual only)")
-            impulse_ax.set_xlabel("Closed 1h candle index")
-            impulse_ax.set_ylabel("Impulse")
-            impulse_ax.grid(True, alpha=0.22)
-            impulse_ax.legend(loc="best")
-        else:
-            impulse_ax.text(
-                0.5, 0.5,
-                "Impulse MACD 1h unavailable",
-                ha="center", va="center",
-                transform=impulse_ax.transAxes,
-            )
-            impulse_ax.set_title(f"{symbol} | Impulse MACD | 1h (visual only)")
-            impulse_ax.set_axis_off()
+        impulse_colors = [
+            "#159447" if value >= 0 else "#d93636"
+            for value in visible_histogram
+        ]
+        impulse_ax.bar(
+            x_values, visible_histogram, width=0.68,
+            color=impulse_colors, alpha=0.38, label="Impulse Histogram",
+        )
+        impulse_ax.plot(x_values, visible_md, linewidth=1.5, label="Impulse MD")
+        impulse_ax.plot(x_values, visible_signal, linewidth=1.3, label="Impulse Signal")
+        impulse_ax.axhline(0, linewidth=0.8, alpha=0.6)
+        impulse_ax.set_title("Impulse MACD (LazyBear) | 1h")
+        impulse_ax.grid(True, alpha=0.22)
+        impulse_ax.legend(loc="upper left", fontsize=8, ncol=3)
+
+        visible_rsi = visible_rsi[-visible_count:]
+        rsi_ax.plot(x_values, visible_rsi, linewidth=1.4, label="RSI 14")
+        rsi_ax.axhline(70, linestyle="--", linewidth=0.8, alpha=0.7)
+        rsi_ax.axhline(50, linestyle=":", linewidth=0.8, alpha=0.6)
+        rsi_ax.axhline(30, linestyle="--", linewidth=0.8, alpha=0.7)
+        rsi_ax.set_ylim(0, 100)
+        rsi_ax.set_title("RSI 14 | 1h")
+        rsi_ax.grid(True, alpha=0.22)
+        rsi_ax.legend(loc="upper left", fontsize=8)
+
+        volume_colors = [
+            "#159447" if candle.close >= candle.open else "#d93636"
+            for candle in visible
+        ]
+        volume_ax.bar(x_values, volumes, color=volume_colors, width=0.68, alpha=0.65)
+        volume_ax.set_title("Volume | 1h")
+        volume_ax.set_ylabel("Volume")
+        volume_ax.grid(True, alpha=0.22)
+        volume_ax.set_xlabel("UTC time")
 
         fig.tight_layout()
-
-        descriptor, path = tempfile.mkstemp(prefix="scanner1_smc_50c_", suffix=".png")
+        descriptor, path = tempfile.mkstemp(prefix="scanner1_smc_50c_1h_", suffix=".png")
         os.close(descriptor)
         fig.savefig(path, format="png", bbox_inches="tight")
         return path
     finally:
         plt.close(fig)
-
 
 def create_report_chart(
     symbol: str,
@@ -721,7 +740,7 @@ def create_report_chart(
 ) -> str:
     """
     Build the common report chart for any symbol:
-    latest 50 closed 15m price candles with valid SMC boxes above,
+    latest 50 closed 1h price candles with valid SMC boxes above,
     and visual-only 1h Impulse MACD in the lower panel.
     """
     # Report images need enough recent history to calculate the SMC
@@ -750,7 +769,7 @@ def create_report_chart(
     # yield fewer/no boxes, but must not suppress the price chart itself.
     if len(candles) < 50:
         raise RuntimeError(
-            f"{symbol}: fewer than 50 closed 15m candles for report chart "
+            f"{symbol}: fewer than 50 closed 1h candles for report chart "
             f"({len(candles)})"
         )
 
@@ -759,7 +778,7 @@ def create_report_chart(
     boxes = build_all_smc_boxes(candles)
 
     # Impulse MACD is a visual-only lower panel. Its data/API failure must
-    # never prevent the primary 15m price + SMC chart from being delivered.
+    # never prevent the primary 1h price + SMC chart from being delivered.
     impulse_candles = None
     try:
         impulse_candles = get_candles(
@@ -790,10 +809,10 @@ def _scan_symbol(
 ) -> Optional[dict]:
     """
     BTC uses the default one-candle window. Other symbols are checked across
-    their latest three closed 15m candles after BTC authorizes the report.
+    their latest three closed 1h candles after BTC authorizes the report.
     Only events matching required_direction qualify when it is supplied.
     """
-    candles = _fetch_closed_15m_candles(symbol)
+    candles = _fetch_closed_1h_candles(symbol)
     boxes = build_all_smc_boxes(candles)
     if not boxes:
         return None
@@ -1051,9 +1070,9 @@ def _run_btc_smc_breakout_engine(
     state_lock,
 ) -> bool:
     """
-    BTC is the sole SMC alert trigger and must break on the latest closed 15m
+    BTC is the sole SMC alert trigger and must break on the latest closed 1h
     candle. Once triggered, every other tradeable perpetual is checked for a
-    first post-creation breakout in any of its latest three closed 15m candles.
+    first post-creation breakout in any of its latest three closed 1h candles.
     Only events matching BTC direction enter the unbounded daily-change-sorted
     list. BTC plus the first five listed altcoins receive charts.
     The 60-minute cooldown belongs to BTC only.
@@ -1210,7 +1229,7 @@ def _run_btc_smc_breakout_engine(
             "caption": (
                 f"{'🟢' if event['direction'] == 'BUY' else '🔴'} "
                 f"{event['direction']} | {event['symbol']} | "
-                "SMC OB | 15m | 50 candles + Impulse MACD 1h"
+                "SMC OB | 1h | 50 candles + Impulse MACD 1h"
             ),
         }
         for event in chart_events
