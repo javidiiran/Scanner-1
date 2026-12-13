@@ -286,7 +286,7 @@ def test_report_chart_survives_missing_impulse_data_and_short_price_history(monk
     assert result == "/tmp/report-chart.png"
     assert len(captured["candles"]) == 60
     assert captured["boxes"] == []
-    assert captured["impulse_candles"] is None
+    assert len(captured["impulse_candles"]) == 60
 
 
 def test_old_historical_gap_does_not_block_latest_contiguous_smc_window(monkeypatch):
