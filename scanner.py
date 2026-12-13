@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """Scanner 1 - Kraken Futures SMC-first reporting scanner.
 
-BTC-authorized SMC 15m order-block breakouts are the sole automatic report
+BTC-authorized SMC 1h order-block breakouts are the sole automatic report
 trigger. Technical Ratings are display-only context inside the SMC report.
 
 Runtime: immediate first cycle, 120-second default interval, 350-minute

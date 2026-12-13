@@ -1,0 +1,34 @@
+name: Scanner 1 - 30m Recovery Watchdog
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: scanner-1-30m-recovery-watchdog
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Recover only 30m motor when no live run exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow_file="scanner1-30m-continuous.yml"
+          active_count="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs?per_page=100" --jq '[.workflow_runs[] | select(.status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested" or .status == "in_progress")] | length')"
+          if [[ "$active_count" -gt 0 ]]; then
+            echo "30m motor already has $active_count active run(s); recovery skipped."
+            exit 0
+          fi
+          echo "No active 30m motor run found; dispatching recovery."
+          gh workflow run "$workflow_file" --ref main

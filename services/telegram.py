@@ -439,7 +439,7 @@ def send_manual_status_button() -> dict:
     """
     reply_markup = {
         "inline_keyboard": [[{
-            "text": "📊 گزارش لحظه‌ای دو موتور",
+            "text": "📊 گزارش لحظه‌ای موتور یک‌ساعته",
             "callback_data": "scanner1_current_status",
         }]]
     }
@@ -447,7 +447,7 @@ def send_manual_status_button() -> dict:
         "sendMessage",
         data={
             "chat_id": TELEGRAM_CHAT_ID,
-            "text": "برای اسکن مجدد و دریافت گزارش لحظه‌ای هر دو موتور، دکمه زیر را بزنید:",
+            "text": "برای اسکن مجدد و دریافت گزارش لحظه‌ای موتور یک‌ساعته، دکمه زیر را بزنید:",
             "reply_markup": __import__("json").dumps(
                 reply_markup, ensure_ascii=False
             ),
