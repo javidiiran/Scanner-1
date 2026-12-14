@@ -906,9 +906,10 @@ def _build_alert_message(
     )
 
     lines = [
-        "📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT",
-        "فقط کندل‌های بسته‌شده یک‌ساعته",
-        "محرک گزارش: شکست معتبر BTC روی آخرین کندل بسته‌شده",
+        f"📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT | {TF}",
+        f"موتور مستقل SMC: {TF}",
+        f"فقط کندل‌های بسته‌شده {TF}",
+        f"محرک گزارش: شکست معتبر BTC روی آخرین کندل بسته‌شده {TF}",
         "",
         f"{marker} {btc_event['direction']} | {btc_event['symbol']} (BTC)",
         f"نوع باکس: {box_kind} | رنگ: {box_color}",
