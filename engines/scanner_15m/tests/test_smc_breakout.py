@@ -340,3 +340,23 @@ def test_old_historical_gap_does_not_block_latest_contiguous_smc_window(monkeypa
         current.time - previous.time == interval
         for previous, current in zip(candles, candles[1:])
     )
+
+def test_alert_message_identifies_its_own_smc_timeframe():
+    import services.smc_breakout as smc
+
+    btc_event = {
+        "direction": "BUY",
+        "symbol": smc.BTC_SYMBOL,
+        "kind": "internal",
+        "low": 100.0,
+        "high": 101.0,
+        "close": 102.0,
+        "creation_time": 0,
+        "candle_time": 0,
+    }
+
+    message = smc._build_alert_message(btc_event, [])
+
+    assert f"موتور مستقل SMC: {smc.TF}" in message
+    assert f"فقط کندل‌های بسته‌شده {smc.TF}" in message
+    assert f"آخرین کندل بسته‌شده {smc.TF}" in message
