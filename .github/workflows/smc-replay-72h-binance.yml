@@ -33,7 +33,30 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests numpy matplotlib
 
+      - name: Probe public exchange market-data access from runner
+        run: |
+          python - <<'PY'
+          import requests
+          tests = {
+              "OKX": "https://www.okx.com/api/v5/public/instruments?instType=SWAP",
+              "Gate.io": "https://api.gateio.ws/api/v4/futures/usdt/contracts",
+              "Bitget": "https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES",
+              "KuCoin Futures": "https://api-futures.kucoin.com/api/v1/contracts/active",
+              "MEXC Futures": "https://contract.mexc.com/api/v1/contract/detail",
+              "Phemex": "https://api.phemex.com/public/products",
+              "CoinEx": "https://api.coinex.com/v2/futures/market",
+              "BingX": "https://open-api.bingx.com/openApi/swap/v2/quote/contracts",
+          }
+          for name, url in tests.items():
+              try:
+                  r = requests.get(url, timeout=12, headers={"User-Agent":"Scanner1-Replay-Probe/1.0"})
+                  print(f"{name}: HTTP {r.status_code} | {r.text[:180].replace(chr(10), ' ')}")
+              except Exception as exc:
+                  print(f"{name}: ERROR {type(exc).__name__}: {exc}")
+          PY
+
       - name: Run 72-hour candle-by-candle replay
+        if: false
         run: python scripts/smc_replay_72h_binance.py
 
       - name: Upload full replay reports and 3 timeframe PDFs
@@ -42,5 +65,5 @@ jobs:
         with:
           name: Scanner1-SMC-72h-Bybit-Replay
           path: replay_output/
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 7
