@@ -1,16 +1,16 @@
-name: Scanner-1 | Isolated 72h SMC Replay (Bitget)
+name: Scanner-1 | Isolated 1w SMC Replay (Bitget)
 
 on:
   push:
     branches:
-      - smc-replay-72h-bitget
+      - smc-replay-1w-bitget
 
 permissions:
   contents: read
 
 # Isolated one-off replay only; does not run or write to the live scanner motors.
 concurrency:
-  group: scanner1-smc-replay-72h-bitget
+  group: scanner1-smc-replay-1w-bitget
   cancel-in-progress: true
 
 jobs:
@@ -33,14 +33,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests numpy matplotlib
 
-      - name: Run 72-hour candle-by-candle SMC replay
-        run: python scripts/smc_replay_72h_binance.py
+      - name: Run 7-day candle-by-candle SMC replay
+        run: python scripts/smc_replay_1w_binance.py
 
       - name: Upload full replay reports and 3 timeframe PDFs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Scanner1-SMC-72h-Bitget-Replay
+          name: Scanner1-SMC-1w-Bitget-Replay
           path: replay_output/
           if-no-files-found: error
           retention-days: 7
