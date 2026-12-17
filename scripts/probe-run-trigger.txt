@@ -1,0 +1,1 @@
+Probe only: test public market-data endpoint reachability from the hosted runner.
