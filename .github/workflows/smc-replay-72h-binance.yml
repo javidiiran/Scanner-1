@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
 
+# Isolated one-off replay only; does not run or write to the live scanner motors.
 concurrency:
   group: scanner1-smc-replay-72h
   cancel-in-progress: false
