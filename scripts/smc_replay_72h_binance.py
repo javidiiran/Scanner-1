@@ -394,7 +394,7 @@ def fetch_symbol_tf(symbol: str, tf: str, end_close: int):
     payload = get_json(f"{BASE_URL}/api/v2/mix/market/candles", {
         "symbol": symbol, "productType": "USDT-FUTURES",
         "granularity": BITGET_GRANULARITIES[tf],
-        "limit": LIMIT, "endTime": end_close
+        "limit": LIMIT, "endTime": end_close + 1
     })
     if payload.get("code") != "00000":
         raise RuntimeError(f"Bitget kline error for {symbol} {tf}: {payload}")
