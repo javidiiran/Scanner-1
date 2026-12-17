@@ -3,7 +3,7 @@ name: Scanner-1 | Isolated 72h SMC Replay (Bybit)
 on:
   push:
     branches:
-      - smc-replay-72h-binance
+      - smc-replay-72h-bybit
 
 permissions:
   contents: read
