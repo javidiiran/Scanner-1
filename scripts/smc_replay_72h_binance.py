@@ -469,8 +469,6 @@ def draw_page(pdf: PdfPages, symbol: str, tf: str, candles: list[Candle],
                             fontsize=5.8, color=color, va="bottom", zorder=5)
             if b.breakout_index is not None:
                 # The breakout marker is included only when it falls in the displayed window.
-                start_idx = next((i for i, c in enumerate(candles)
-                                  if c.time >= b_breakout_time(b, events)), None)
                 event = next((e for e in events if e["box_id"] == b.box_id
                               and e["event"] == "breakout"), None)
                 if event:
@@ -503,11 +501,6 @@ def draw_page(pdf: PdfPages, symbol: str, tf: str, candles: list[Candle],
         pdf.savefig(fig, bbox_inches="tight")
     finally:
         plt.close(fig)
-
-
-def b_breakout_time(block: OrderBlock, events: list[dict]):
-    e = next((x for x in events if x["box_id"] == block.box_id and x["event"] == "breakout"), None)
-    return e["event_time_ms"] if e else None
 
 
 def main():
@@ -591,6 +584,16 @@ def main():
 
     write_csv(OUT / "all_smc_events.csv", all_events)
     write_csv(OUT / "breakouts_by_tehran_hour.csv", hourly)
+    grouped = {}
+    for row in hourly:
+        key = (row["timeframe"], row["tehran_hour"], row["direction"])
+        grouped[key] = grouped.get(key, 0) + 1
+    hourly_aggregate = [
+        {"timeframe": key[0], "tehran_hour": key[1], "direction": key[2], "breakout_count": count}
+        for key, count in sorted(grouped.items())
+    ]
+    write_csv(OUT / "hourly_breakout_aggregation.csv", hourly_aggregate,
+              ["timeframe", "tehran_hour", "direction", "breakout_count"])
     write_csv(OUT / "symbol_timeframe_summary.csv", symbol_stats)
     write_csv(OUT / "data_quality.csv", quality)
 
