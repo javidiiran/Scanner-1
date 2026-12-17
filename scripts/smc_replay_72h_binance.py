@@ -293,17 +293,25 @@ def replay_one(symbol: str, tf: str, candles: list[Candle], window_start: int):
             # Scanner displays only the newest five active boxes of each kind.
             visible_now = st["active"][:DISPLAY_COUNT]
             visible_ids = {b.box_id for b in visible_now}
-            for b in visible_now:
-                # The creation candle is never eligible for a breakout.
-                if (i > b.created_index and b.breakout_index is None):
+
+            # The live scanner first finds the earliest post-creation close
+            # beyond each box, then reports it only if that candle is the
+            # current scan candle and the box is among the currently displayed
+            # five. Mark hidden first-breaks too, so a box that later re-enters
+            # the display cannot generate a delayed/false alert.
+            for b in st["active"]:
+                if i > b.created_index and b.breakout_index is None:
                     low, high = bounds(b)
                     broken = (b.bias == 1 and c.close > high) or (
                         b.bias == -1 and c.close < low
                     )
                     if broken:
                         b.breakout_index = i
-                        emit_event(events, symbol, tf, "breakout", b, candles, i,
-                                   "First post-creation closed candle beyond box boundary")
+                        if b.box_id in visible_ids:
+                            emit_event(events, symbol, tf, "breakout", b, candles, i,
+                                       "First post-creation closed candle beyond box boundary")
+
+            for b in visible_now:
                 if b.box_id not in st["display_open"]:
                     st["display_open"][b.box_id] = i
             for box_id, seg_start in list(st["display_open"].items()):
