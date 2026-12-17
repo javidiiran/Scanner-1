@@ -1,0 +1,45 @@
+name: Scanner-1 | Isolated 72h SMC Replay (Binance)
+
+on:
+  push:
+    branches:
+      - smc-replay-72h-binance
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scanner1-smc-replay-72h
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout isolated replay branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install replay dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests numpy matplotlib
+
+      - name: Run 72-hour candle-by-candle replay
+        run: python scripts/smc_replay_72h_binance.py
+
+      - name: Upload full replay reports and 3 timeframe PDFs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Scanner1-SMC-72h-Binance-Replay
+          path: replay_output/
+          if-no-files-found: error
+          retention-days: 7
