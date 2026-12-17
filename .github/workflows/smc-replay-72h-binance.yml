@@ -34,7 +34,7 @@ jobs:
           pip install requests numpy matplotlib
 
       - name: Run 7-day candle-by-candle SMC replay
-        run: python scripts/smc_replay_1w_binance.py
+        run: python scripts/smc_replay_72h_binance.py
 
       - name: Upload full replay reports and 3 timeframe PDFs
         if: always()
