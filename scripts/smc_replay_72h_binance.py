@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated 72-hour, candle-by-candle Scanner-1 SMC replay on Binance USD-M.
+"""Isolated 72-hour, candle-by-candle Scanner-1 SMC replay on Bybit Linear USDT perpetuals.
 
 This script does not import or modify the live scanner. The SMC calculations
 below mirror services/smc_breakout.py in the three engines. All times in the
@@ -361,7 +361,7 @@ def get_json(url: str, params=None):
             if attempt == 5:
                 raise
             time.sleep(min(2 ** attempt, 30))
-    raise RuntimeError("Binance request retry limit exceeded")
+    raise RuntimeError("Bybit request retry limit exceeded")
 
 
 def get_universe():
@@ -644,7 +644,7 @@ def main():
         "A box is drawn only during intervals when it is among the five displayed active boxes; mitigation ends it on the invalidation candle.",
         "Breakout = first post-creation fully closed candle with close beyond the box boundary while the box remains active and displayed.",
         "All report timestamps are Tehran time (Asia/Tehran); UTC timestamps are also included in all_smc_events.csv.",
-        "PDF files contain one page per currently active Binance USDT perpetual symbol for each timeframe. Failed/missing data is marked on that symbol's page.",
+        "PDF files contain one page per currently active Bybit Linear USDT perpetual symbol for each timeframe. Failed/missing data is marked on that symbol's page.",
     ]
     (OUT / "README.txt").write_text("\n".join(readme) + "\n", encoding="utf-8")
     LOG.info("Replay completed. Output files: %s", sorted(p.name for p in OUT.iterdir()))
