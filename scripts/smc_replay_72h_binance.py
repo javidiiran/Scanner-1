@@ -31,7 +31,7 @@ BASE_URL = "https://api.bitget.com"
 OUT = Path("replay_output")
 LIMIT = 1000
 WORKERS = 8
-REQUEST_SPACING = 0.20  # 500-candle requests weigh 5; target <= 1,500 weight/min.
+REQUEST_SPACING = 0.08  # Bitget public market-data limit is 20 req/s; target 12.5 req/s.
 ATR_LENGTH = 200
 INTERNAL_LENGTH = 5
 SWING_LENGTH = 50
