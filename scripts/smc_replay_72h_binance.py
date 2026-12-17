@@ -27,7 +27,7 @@ import matplotlib.patches as patches
 from matplotlib.backends.backend_pdf import PdfPages
 import requests
 
-BASE_URL = "https://fapi.binance.com"
+BASE_URL = "https://api.bybit.com"
 OUT = Path("replay_output")
 LIMIT = 500
 WORKERS = 8
@@ -40,6 +40,7 @@ DISPLAY_COUNT = 5
 TEHRAN = ZoneInfo("Asia/Tehran")
 ANCHOR_UTC = datetime.fromisoformat("2026-12-17T21:58:54+00:00")
 TIMEFRAMES = {"1h": 3_600_000, "30m": 1_800_000, "15m": 900_000}
+BYBIT_INTERVALS = {"1h": "60", "30m": "30", "15m": "15"}
 LOG = logging.getLogger("scanner1.replay")
 
 _request_lock = threading.Lock()
@@ -364,14 +365,25 @@ def get_json(url: str, params=None):
 
 
 def get_universe():
-    info = get_json(f"{BASE_URL}/fapi/v1/exchangeInfo")
-    symbols = [
-        s["symbol"] for s in info.get("symbols", [])
-        if s.get("status") == "TRADING"
-        and s.get("contractType") == "PERPETUAL"
-        and s.get("quoteAsset") == "USDT"
-        and s.get("underlyingType", "COIN") == "COIN"
-    ]
+    symbols = []
+    cursor = None
+    while True:
+        params = {"category": "linear", "status": "Trading", "limit": 1000}
+        if cursor:
+            params["cursor"] = cursor
+        payload = get_json(f"{BASE_URL}/v5/market/instruments-info", params)
+        if payload.get("retCode") != 0:
+            raise RuntimeError(f"Bybit instruments-info error: {payload}")
+        result = payload.get("result", {})
+        for item in result.get("list", []):
+            if (item.get("status") == "Trading"
+                    and item.get("contractType") == "LinearPerpetual"
+                    and item.get("quoteCoin") == "USDT"
+                    and item.get("settleCoin") == "USDT"):
+                symbols.append(item["symbol"])
+        cursor = result.get("nextPageCursor") or None
+        if not cursor:
+            break
     return sorted(set(symbols))
 
 
@@ -386,13 +398,18 @@ def window_for(tf: str):
 
 
 def fetch_symbol_tf(symbol: str, tf: str, end_close: int):
-    rows = get_json(f"{BASE_URL}/fapi/v1/klines", {
-        "symbol": symbol, "interval": tf, "limit": LIMIT, "endTime": end_close
+    payload = get_json(f"{BASE_URL}/v5/market/kline", {
+        "category": "linear", "symbol": symbol,
+        "interval": BYBIT_INTERVALS[tf], "limit": LIMIT, "end": end_close
     })
+    if payload.get("retCode") != 0:
+        raise RuntimeError(f"Bybit kline error for {symbol} {tf}: {payload}")
+    rows = payload.get("result", {}).get("list", [])
+    interval = TIMEFRAMES[tf]
     candles = [
         Candle(int(r[0]), float(r[1]), float(r[2]), float(r[3]),
                float(r[4]), float(r[5]))
-        for r in rows if int(r[6]) <= end_close
+        for r in rows if int(r[0]) + interval - 1 <= end_close
     ]
     candles.sort(key=lambda c: c.time)
     if not candles:
@@ -510,9 +527,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     OUT.mkdir(exist_ok=True)
     symbols = get_universe()
-    LOG.info("Loaded %d active Binance USD-M USDT perpetual symbols", len(symbols))
+    LOG.info("Loaded %d active Bybit Linear USDT perpetual symbols", len(symbols))
     if not symbols:
-        raise RuntimeError("Binance returned an empty perpetual USDT universe")
+        raise RuntimeError("Bybit returned an empty Linear USDT perpetual universe")
 
     all_events, hourly, symbol_stats, quality = [], [], [], []
     for tf in TIMEFRAMES:
@@ -531,7 +548,7 @@ def main():
         LOG.info("%s: fetched %d/%d symbols; failures=%d",
                  tf, len(fetched), len(symbols), len(errors))
 
-        pdf_path = OUT / f"Scanner1_SMC_{tf}_72h_Binance.pdf"
+        pdf_path = OUT / f"Scanner1_SMC_{tf}_72h_Bybit.pdf"
         with PdfPages(pdf_path) as pdf:
             for n, symbol in enumerate(symbols, 1):
                 if symbol in errors:
@@ -617,8 +634,8 @@ def main():
 
     readme = [
         "Scanner-1 SMC 72-hour candle-by-candle replay",
-        "Market data: Binance USD-M Futures, active USDT perpetual contracts.",
-        "This is NOT Kraken historical data. It replays Scanner-1 SMC logic on Binance candles.",
+        "Market data: Bybit Linear USDT perpetual contracts (active Trading instruments).",
+        "This is NOT Kraken historical data. It replays Scanner-1 SMC logic on Bybit candles.",
         f"Replay anchor: {ANCHOR_UTC.isoformat()}",
         "Only fully closed candles are used. Each timeframe has exactly 72 hours of chart candles when data is complete.",
         "At least 200 warm-up candles are required before the 72-hour window.",
