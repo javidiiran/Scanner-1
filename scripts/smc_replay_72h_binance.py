@@ -29,7 +29,7 @@ import requests
 
 BASE_URL = "https://api.bitget.com"
 OUT = Path("replay_output")
-LIMIT = 500
+LIMIT = 1000
 WORKERS = 8
 REQUEST_SPACING = 0.20  # 500-candle requests weigh 5; target <= 1,500 weight/min.
 ATR_LENGTH = 200
