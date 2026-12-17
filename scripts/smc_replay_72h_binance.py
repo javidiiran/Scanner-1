@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated 72-hour, candle-by-candle Scanner-1 SMC replay on Bitget USDT-M perpetuals.
+"""Isolated one-week, candle-by-candle Scanner-1 SMC replay on Bitget USDT-M perpetuals.
 
 This script does not import or modify the live scanner. The SMC calculations
 below mirror services/smc_breakout.py in the three engines. All times in the
@@ -38,7 +38,7 @@ SWING_LENGTH = 50
 MAX_ACTIVE = 100
 DISPLAY_COUNT = 5
 TEHRAN = ZoneInfo("Asia/Tehran")
-ANCHOR_UTC = datetime.fromisoformat("2026-12-17T22:10:40+00:00")
+ANCHOR_UTC = datetime.now(timezone.utc)
 TIMEFRAMES = {"1h": 3_600_000, "30m": 1_800_000, "15m": 900_000}
 BITGET_GRANULARITIES = {"1h": "1H", "30m": "30m", "15m": "15m"}
 LOG = logging.getLogger("scanner1.replay")
@@ -206,9 +206,9 @@ def replay_one(symbol: str, tf: str, candles: list[Candle], window_start: int):
     events: list[dict] = []
     start_index = next((i for i, c in enumerate(candles) if c.time >= window_start), None)
     if start_index is None:
-        raise ValueError("72-hour window is outside the returned candle history")
+        raise ValueError("one-week window is outside the returned candle history")
     if start_index < ATR_LENGTH:
-        raise ValueError(f"Warm-up before 72-hour window is only {start_index} candles")
+        raise ValueError(f"Warm-up before one-week window is only {start_index} candles")
 
     for i in range(1, len(candles)):
         c = candles[i]
@@ -326,13 +326,13 @@ def replay_one(symbol: str, tf: str, candles: list[Candle], window_start: int):
             block.display_segments.append([seg_start, len(candles) - 1])
             del st["display_open"][box_id]
 
-    # Only events inside the exact 72-hour chart window are reported.
+    # Only events inside the exact one-week chart window are reported.
     start_index = next(i for i, c in enumerate(candles) if c.time >= window_start)
     window_end = candles[-1].time + TIMEFRAMES[tf] - 1
     filtered_events = [e for e in events if window_start <= e["event_time_ms"] <= window_end]
     visible_candles = candles[start_index:]
     # PDF requirement: draw ONLY boxes whose first valid breakout was
-    # actually emitted inside the 72-hour window. Do not plot untouched,
+    # actually emitted inside the one-week window. Do not plot untouched,
     # merely active, or hidden boxes. Keep each qualifying box visible only
     # from its displayed creation/entry segment through the breakout candle.
     emitted_breakout_ids = {
@@ -406,7 +406,7 @@ def window_for(tf: str):
     interval = TIMEFRAMES[tf]
     anchor_ms = int(ANCHOR_UTC.timestamp() * 1000)
     last_open = (anchor_ms // interval) * interval - interval
-    bars = (72 * 60 * 60 * 1000) // interval
+    bars = (7 * 24 * 60 * 60 * 1000) // interval
     start_open = last_open - (bars - 1) * interval
     end_close = last_open + interval - 1
     return start_open, end_close, bars, last_open
@@ -527,7 +527,7 @@ def draw_page(pdf: PdfPages, symbol: str, tf: str, candles: list[Candle],
         breakouts = [e for e in events if e["event"] == "breakout"]
         buy = sum(e["direction"] == "BUY" for e in breakouts)
         sell = sum(e["direction"] == "SELL" for e in breakouts)
-        ax.set_title(f"{symbol} | {tf} | 72h closed candles | SMC OB | "
+        ax.set_title(f"{symbol} | {tf} | 1w closed candles | SMC OB | "
                      f"Breakouts BUY {buy} / SELL {sell} | Tehran time",
                      fontsize=11, fontweight="bold")
         ax.set_ylabel("Price (USDT)")
@@ -564,7 +564,7 @@ def main():
         LOG.info("%s: fetched %d/%d symbols; failures=%d",
                  tf, len(fetched), len(symbols), len(errors))
 
-        pdf_path = OUT / f"Scanner1_SMC_{tf}_72h_Bitget.pdf"
+        pdf_path = OUT / f"Scanner1_SMC_{tf}_1w_Bitget.pdf"
         with PdfPages(pdf_path) as pdf:
             for n, symbol in enumerate(symbols, 1):
                 if symbol in errors:
@@ -649,15 +649,15 @@ def main():
     write_csv(OUT / "timeframe_totals.csv", totals)
 
     readme = [
-        "Scanner-1 SMC 72-hour candle-by-candle replay",
+        "Scanner-1 SMC one-week candle-by-candle replay",
         "Market data: Bitget BTCUSDT USDT-M perpetual only (symbolStatus=normal, symbolType=perpetual).",
         "This is NOT Kraken historical data. It replays Scanner-1 SMC logic on Bitget candles.",
         f"Replay anchor: {ANCHOR_UTC.isoformat()}",
-        "Only fully closed candles are used. Each timeframe has exactly 72 hours of chart candles when data is complete.",
-        "At least 200 warm-up candles are required before the 72-hour window.",
+        "Only fully closed candles are used. Each timeframe has exactly 7 days of chart candles when data is complete.",
+        "At least 200 warm-up candles are required before the one-week window.",
         "SMC: Internal length 5, Swing length 50, ATR 200, active cap 100, display newest 5 per kind.",
         "FVG disabled. Internal confluence uses the 50-bar swing pivot, as in the live engine.",
-        "PDF charts draw ONLY boxes with a valid emitted breakout inside the 72-hour window; each is shown only from its displayed active segment(s) through its breakout candle. All other boxes are omitted.",
+        "PDF charts draw ONLY boxes with a valid emitted breakout inside the one-week window; each is shown only from its displayed active segment(s) through its breakout candle. All other boxes are omitted.",
         "Breakout = first post-creation fully closed candle with close beyond the box boundary while the box remains active and displayed.",
         "All report timestamps are Tehran time (Asia/Tehran); UTC timestamps are also included in all_smc_events.csv.",
         "PDF files contain only BTCUSDT, one page for each timeframe. Failed/missing data is marked on the corresponding page.",
