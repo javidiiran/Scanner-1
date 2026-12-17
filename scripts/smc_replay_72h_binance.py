@@ -154,17 +154,20 @@ def emit_event(events: list[dict], symbol: str, tf: str, event: str,
                block: OrderBlock, candles: list[Candle], index: int,
                detail: str = ""):
     c = candles[index]
+    event_close_ms = c.time + TIMEFRAMES[tf] - 1
+    created_close_ms = candles[block.created_index].time + TIMEFRAMES[tf] - 1
     low, high = bounds(block)
     events.append({
         "symbol": symbol, "timeframe": tf, "event": event,
         "direction": ("BUY" if block.bias == 1 else "SELL"),
         "box_type": block.kind, "box_id": block.box_id,
-        "event_index": index, "event_time_ms": c.time,
-        "event_time_tehran": iso_tehran(c.time), "event_time_utc": iso_utc(c.time),
+        "event_index": index, "event_candle_open_time_ms": c.time,
+        "event_time_ms": event_close_ms,
+        "event_time_tehran": iso_tehran(event_close_ms), "event_time_utc": iso_utc(event_close_ms),
         "box_low": low, "box_high": high, "raw_bar_high": block.bar_high,
         "raw_bar_low": block.bar_low, "source_index": block.source_index,
         "created_index": block.created_index,
-        "created_time_tehran": iso_tehran(candles[block.created_index].time),
+        "created_time_tehran": iso_tehran(created_close_ms),
         "detail": detail,
     })
 
@@ -316,7 +319,7 @@ def replay_one(symbol: str, tf: str, candles: list[Candle], window_start: int):
 
     # Only events inside the exact 72-hour chart window are reported.
     start_index = next(i for i, c in enumerate(candles) if c.time >= window_start)
-    window_end = candles[-1].time
+    window_end = candles[-1].time + TIMEFRAMES[tf] - 1
     filtered_events = [e for e in events if window_start <= e["event_time_ms"] <= window_end]
     visible_candles = candles[start_index:]
     visible_blocks = []
@@ -473,7 +476,7 @@ def draw_page(pdf: PdfPages, symbol: str, tf: str, candles: list[Candle],
                               and e["event"] == "breakout"), None)
                 if event:
                     bx = next((i for i, c in enumerate(candles)
-                               if c.time == event["event_time_ms"]), None)
+                               if c.time == event["event_candle_open_time_ms"]), None)
                     if bx is not None:
                         marker = "^" if b.bias == 1 else "v"
                         ax.scatter([bx], [candles[bx].close], marker=marker, s=52,
