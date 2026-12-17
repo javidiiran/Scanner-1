@@ -1,0 +1,43 @@
+name: Scanner-1 | Public Exchange Endpoint Probe
+
+on:
+  push:
+    branches:
+      - smc-replay-72h-probe
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install requests
+        run: python -m pip install requests
+
+      - name: Probe public market-data endpoints
+        run: |
+          python - <<'PY'
+          import requests
+          tests = {
+              "OKX": "https://www.okx.com/api/v5/public/instruments?instType=SWAP",
+              "Gate.io": "https://api.gateio.ws/api/v4/futures/usdt/contracts",
+              "Bitget": "https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES",
+              "KuCoin Futures": "https://api-futures.kucoin.com/api/v1/contracts/active",
+              "MEXC Futures": "https://contract.mexc.com/api/v1/contract/detail",
+              "Phemex": "https://api.phemex.com/public/products",
+              "CoinEx": "https://api.coinex.com/v2/futures/market",
+              "BingX": "https://open-api.bingx.com/openApi/swap/v2/quote/contracts",
+          }
+          for name, url in tests.items():
+              try:
+                  r = requests.get(url, timeout=12, headers={"User-Agent":"Scanner1-Replay-Probe/1.0"})
+                  print(f"{name}: HTTP {r.status_code} | {r.text[:250].replace(chr(10), ' ')}")
+              except Exception as exc:
+                  print(f"{name}: ERROR {type(exc).__name__}: {exc}")
+          PY
