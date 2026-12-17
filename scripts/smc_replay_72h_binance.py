@@ -331,11 +331,21 @@ def replay_one(symbol: str, tf: str, candles: list[Candle], window_start: int):
     window_end = candles[-1].time + TIMEFRAMES[tf] - 1
     filtered_events = [e for e in events if window_start <= e["event_time_ms"] <= window_end]
     visible_candles = candles[start_index:]
+    # PDF requirement: draw ONLY boxes whose first valid breakout was
+    # actually emitted inside the 72-hour window. Do not plot untouched,
+    # merely active, or hidden boxes. Keep each qualifying box visible only
+    # from its displayed creation/entry segment through the breakout candle.
+    emitted_breakout_ids = {
+        e["box_id"] for e in filtered_events if e["event"] == "breakout"
+    }
     visible_blocks = []
     for b in all_blocks:
+        if b.box_id not in emitted_breakout_ids or b.breakout_index is None:
+            continue
         segs = []
         for a, z in b.display_segments:
-            aa, zz = max(a, start_index), min(z, len(candles) - 1)
+            aa = max(a, start_index)
+            zz = min(z, b.breakout_index, len(candles) - 1)
             if aa <= zz:
                 segs.append([aa - start_index, zz - start_index])
         if segs:
@@ -647,7 +657,7 @@ def main():
         "At least 200 warm-up candles are required before the 72-hour window.",
         "SMC: Internal length 5, Swing length 50, ATR 200, active cap 100, display newest 5 per kind.",
         "FVG disabled. Internal confluence uses the 50-bar swing pivot, as in the live engine.",
-        "A box is drawn only during intervals when it is among the five displayed active boxes; mitigation ends it on the invalidation candle.",
+        "PDF charts draw ONLY boxes with a valid emitted breakout inside the 72-hour window; each is shown only from its displayed active segment(s) through its breakout candle. All other boxes are omitted.",
         "Breakout = first post-creation fully closed candle with close beyond the box boundary while the box remains active and displayed.",
         "All report timestamps are Tehran time (Asia/Tehran); UTC timestamps are also included in all_smc_events.csv.",
         "PDF files contain only BTCUSDT, one page for each timeframe. Failed/missing data is marked on the corresponding page.",
