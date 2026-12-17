@@ -1,4 +1,4 @@
-name: Scanner-1 | Isolated 72h SMC Replay (Binance)
+name: Scanner-1 | Isolated 72h SMC Replay (Bybit)
 
 on:
   push:
@@ -40,7 +40,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Scanner1-SMC-72h-Binance-Replay
+          name: Scanner1-SMC-72h-Bybit-Replay
           path: replay_output/
           if-no-files-found: error
           retention-days: 7
