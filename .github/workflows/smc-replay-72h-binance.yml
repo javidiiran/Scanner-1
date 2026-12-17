@@ -1,16 +1,16 @@
-name: Scanner-1 | Isolated 72h SMC Replay (Bybit)
+name: Scanner-1 | Isolated 72h SMC Replay (Bitget)
 
 on:
   push:
     branches:
-      - smc-replay-72h-bybit
+      - smc-replay-72h-bitget
 
 permissions:
   contents: read
 
 # Isolated one-off replay only; does not run or write to the live scanner motors.
 concurrency:
-  group: scanner1-smc-replay-72h
+  group: scanner1-smc-replay-72h-bitget
   cancel-in-progress: false
 
 jobs:
@@ -33,37 +33,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests numpy matplotlib
 
-      - name: Probe public exchange market-data access from runner
-        run: |
-          python - <<'PY'
-          import requests
-          tests = {
-              "OKX": "https://www.okx.com/api/v5/public/instruments?instType=SWAP",
-              "Gate.io": "https://api.gateio.ws/api/v4/futures/usdt/contracts",
-              "Bitget": "https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES",
-              "KuCoin Futures": "https://api-futures.kucoin.com/api/v1/contracts/active",
-              "MEXC Futures": "https://contract.mexc.com/api/v1/contract/detail",
-              "Phemex": "https://api.phemex.com/public/products",
-              "CoinEx": "https://api.coinex.com/v2/futures/market",
-              "BingX": "https://open-api.bingx.com/openApi/swap/v2/quote/contracts",
-          }
-          for name, url in tests.items():
-              try:
-                  r = requests.get(url, timeout=12, headers={"User-Agent":"Scanner1-Replay-Probe/1.0"})
-                  print(f"{name}: HTTP {r.status_code} | {r.text[:180].replace(chr(10), ' ')}")
-              except Exception as exc:
-                  print(f"{name}: ERROR {type(exc).__name__}: {exc}")
-          PY
-
-      - name: Run 72-hour candle-by-candle replay
-        if: false
+      - name: Run 72-hour candle-by-candle SMC replay
         run: python scripts/smc_replay_72h_binance.py
 
       - name: Upload full replay reports and 3 timeframe PDFs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Scanner1-SMC-72h-Bybit-Replay
+          name: Scanner1-SMC-72h-Bitget-Replay
           path: replay_output/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
