@@ -385,7 +385,11 @@ def get_universe():
                 and item.get("quoteCoin") == "USDT"
                 and "USDT" in item.get("supportMarginCoins", ["USDT"])):
             symbols.append(item["symbol"])
-    return sorted(set(symbols))
+    # User scope: Bitcoin only. Keep official contract validation,
+    # but never expand this replay to the full market universe.
+    if "BTCUSDT" not in symbols:
+        raise RuntimeError("BTCUSDT perpetual contract is not active on Bitget")
+    return ["BTCUSDT"]
 
 
 def window_for(tf: str):
@@ -529,7 +533,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     OUT.mkdir(exist_ok=True)
     symbols = get_universe()
-    LOG.info("Loaded %d active Bitget USDT-M perpetual symbols", len(symbols))
+    LOG.info("Loaded %d requested symbol(s): BTCUSDT only", len(symbols))
     if not symbols:
         raise RuntimeError("Bitget returned an empty USDT-M perpetual universe")
 
@@ -636,7 +640,7 @@ def main():
 
     readme = [
         "Scanner-1 SMC 72-hour candle-by-candle replay",
-        "Market data: Bitget USDT-M perpetual contracts (symbolStatus=normal, symbolType=perpetual).",
+        "Market data: Bitget BTCUSDT USDT-M perpetual only (symbolStatus=normal, symbolType=perpetual).",
         "This is NOT Kraken historical data. It replays Scanner-1 SMC logic on Bitget candles.",
         f"Replay anchor: {ANCHOR_UTC.isoformat()}",
         "Only fully closed candles are used. Each timeframe has exactly 72 hours of chart candles when data is complete.",
@@ -646,7 +650,7 @@ def main():
         "A box is drawn only during intervals when it is among the five displayed active boxes; mitigation ends it on the invalidation candle.",
         "Breakout = first post-creation fully closed candle with close beyond the box boundary while the box remains active and displayed.",
         "All report timestamps are Tehran time (Asia/Tehran); UTC timestamps are also included in all_smc_events.csv.",
-        "PDF files contain one page per currently active Bitget USDT-M perpetual symbol for each timeframe. Failed/missing data is marked on that symbol's page.",
+        "PDF files contain only BTCUSDT, one page for each timeframe. Failed/missing data is marked on the corresponding page.",
     ]
     (OUT / "README.txt").write_text("\n".join(readme) + "\n", encoding="utf-8")
     LOG.info("Replay completed. Output files: %s", sorted(p.name for p in OUT.iterdir()))
