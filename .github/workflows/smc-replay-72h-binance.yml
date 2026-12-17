@@ -11,7 +11,7 @@ permissions:
 # Isolated one-off replay only; does not run or write to the live scanner motors.
 concurrency:
   group: scanner1-smc-replay-72h-bitget
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   replay:
