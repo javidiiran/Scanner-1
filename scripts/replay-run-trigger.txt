@@ -1,1 +1,2 @@
 One-off trigger for the isolated Bybit replay workflow. No live scanner code is changed.
+Replay rerun after first-break visibility correction.
