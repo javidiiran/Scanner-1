@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: scanner-1
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   scanner:
