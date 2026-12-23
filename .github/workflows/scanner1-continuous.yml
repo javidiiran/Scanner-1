@@ -1,4 +1,4 @@
-name: Scanner 1 - Three Independent SMC Motors
+name: Scanner 1 - Two Independent SMC Motors
 
 on:
   push:
@@ -45,25 +45,24 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Compile all three engines
+      - name: Compile active engines and retained regression coverage
         run: |
           python -m compileall -q scanner.py services indicators scripts tests
           python -m compileall -q engines/scanner_15m
           python -m compileall -q engines/scanner_30m
 
-      - name: Run all three regression suites
+      - name: Run regression suites
         run: |
           pytest -q
           (cd engines/scanner_15m && python -m pytest -q)
           (cd engines/scanner_30m && python -m pytest -q)
 
-      - name: Smoke test Kraken data for all three engines
+      - name: Smoke test Kraken data for active engines
         run: |
           PYTHONPATH=. python scripts/smoke_test_live.py
-          (cd engines/scanner_15m && PYTHONPATH=. python scripts/smoke_test_live.py)
           (cd engines/scanner_30m && PYTHONPATH=. python scripts/smoke_test_live.py)
 
-      - name: Run all three motors concurrently
+      - name: Run only the 1H and 30M motors
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -106,7 +105,6 @@ jobs:
 
           start_engine "SMC-1H" "."
           start_engine "SMC-30M" "engines/scanner_30m"
-          start_engine "SMC-15M" "engines/scanner_15m"
 
           wait_status=0
           for pid in "${ENGINE_PIDS[@]}"; do
@@ -114,14 +112,14 @@ jobs:
           done
           exit "$wait_status"
 
-      - name: Save all three independent states
+      - name: Save active motor states
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json engines/scanner_15m/state.json engines/scanner_30m/state.json
+          git add state.json engines/scanner_30m/state.json
           if ! git diff --cached --quiet; then
-            git commit -m "Update Scanner 1 three-motor states [skip ci]"
+            git commit -m "Update Scanner 1 two-motor states [skip ci]"
             git push
           else
             echo "No Scanner 1 state changes to save."
@@ -135,7 +133,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             if gh workflow run scanner1-continuous.yml --ref "$TARGET_REF"; then
-              echo "Next combined three-motor run queued."
+              echo "Next two-motor run queued."
               exit 0
             fi
             echo "Dispatch attempt $attempt failed; retrying..."
