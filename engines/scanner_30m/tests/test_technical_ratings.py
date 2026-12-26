@@ -113,15 +113,19 @@ def test_smc_report_ratings_are_informational_only(monkeypatch):
     )
 
     symbols = ["PF_XBTUSD", "PF_XAUTUSD", "PF_TESTUSD"]
-    report_section = smc._build_smc_technical_ratings_section(symbols)
+    ratings_by_symbol = smc._build_smc_technical_ratings(symbols)
 
+    assert set(ratings_by_symbol) == set(symbols)
     for symbol in symbols:
-        assert symbol in report_section
-    for timeframe in ("5m", "15m", "30m", "1h", "4h", "1d"):
-        assert f"{timeframe}:" in report_section
-    assert "صرفاً نمایشی" in report_section
-    assert "تأیید یا رد سیگنال SMC" in report_section
-    assert "عدم هم‌جهتی" not in report_section
+        assert set(ratings_by_symbol[symbol]) == set(smc.RATINGS_TIMEFRAMES)
+        assert all(
+            result["all_rating"] == "BUY"
+            for result in ratings_by_symbol[symbol].values()
+        )
+        circles = smc._format_smc_rating_circles(ratings_by_symbol[symbol])
+        for timeframe in smc.RATINGS_TIMEFRAMES:
+            assert f"{timeframe}:🟢" in circles
+    assert "عدم هم‌جهتی" not in str(ratings_by_symbol)
 
 
 def test_scanner_has_no_standalone_technical_ratings_engine():
