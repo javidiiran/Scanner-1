@@ -1,4 +1,4 @@
-name: Scanner 1 - Two Independent SMC Motors
+name: Scanner 1 - 30M SMC Motor Only
 
 on:
   push:
@@ -57,12 +57,11 @@ jobs:
           (cd engines/scanner_15m && python -m pytest -q)
           (cd engines/scanner_30m && python -m pytest -q)
 
-      - name: Smoke test Kraken data for active engines
+      - name: Smoke test Kraken data for the active 30M motor
         run: |
-          PYTHONPATH=. python scripts/smoke_test_live.py
           (cd engines/scanner_30m && PYTHONPATH=. python scripts/smoke_test_live.py)
 
-      - name: Run only the 1H and 30M motors
+      - name: Run only the 30M motor
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -103,7 +102,6 @@ jobs:
             echo "Started $label motor (PID ${ENGINE_PIDS[-1]})."
           }
 
-          start_engine "SMC-1H" "."
           start_engine "SMC-30M" "engines/scanner_30m"
 
           wait_status=0
@@ -117,15 +115,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json engines/scanner_30m/state.json
+          git add engines/scanner_30m/state.json
           if ! git diff --cached --quiet; then
-            git commit -m "Update Scanner 1 two-motor states [skip ci]"
+            git commit -m "Update Scanner 1 30M motor state [skip ci]"
             git push
           else
-            echo "No Scanner 1 state changes to save."
+            echo "No 30M Scanner 1 state changes to save."
           fi
 
-      - name: Queue the next combined Scanner 1 run
+      - name: Queue the next Scanner 1 30M run
         if: ${{ success() && !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -133,7 +131,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             if gh workflow run scanner1-continuous.yml --ref "$TARGET_REF"; then
-              echo "Next two-motor run queued."
+              echo "Next 30M-only run queued."
               exit 0
             fi
             echo "Dispatch attempt $attempt failed; retrying..."
