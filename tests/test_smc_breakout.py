@@ -129,7 +129,7 @@ def test_altcoins_are_not_scanned_or_reported_without_btc_trigger(monkeypatch):
     assert scanned == [smc.BTC_SYMBOL]
 
 
-def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkeypatch):
+def test_btc_breakout_without_altcoin_breakout_sends_no_telegram_report(monkeypatch):
     import threading
     import services.smc_breakout as smc
 
@@ -183,7 +183,7 @@ def test_btc_smc_trigger_authorizes_report_even_without_altcoin_breakouts(monkey
 
     assert scanned[0] == (smc.BTC_SYMBOL, None, 1)
     assert ("PF_ETHUSD", "BUY", 3) in scanned
-    assert len(sent_messages) == 1
+    assert sent_messages == []
     assert smc.BTC_SYMBOL in state["smc"]["cooldown_until"]
     assert "PF_ETHUSD" not in state["smc"]["cooldown_until"]
     assert state["smc"]["last_alerted_event"][smc.BTC_SYMBOL] == "btc-breakout-1"
@@ -403,8 +403,9 @@ def test_six_timeframe_rating_circles_are_inline_with_each_symbol():
     )
 
     assert "مرتب‌سازی: بیشترین نزول روزانه به کمترین" in message
-    assert message.index("ریت تکنیکال:") < message.index("PF_ETHUSD")
-    assert message.count("ریت تکنیکال:") == 2
+    assert "PF_XBTUSD" not in message
+    assert "شکست معتبر BTC" not in message
+    assert message.count("ریت تکنیکال:") == 1
     assert "📊 وضعیت اطلاعاتی تکنیکال ریت" not in message
     eth_line = message.index("1. 🔴 PF_ETHUSD")
     eth_rating = message.index("ریت تکنیکال:", eth_line)
