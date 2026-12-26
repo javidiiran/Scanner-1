@@ -899,27 +899,13 @@ def _build_alert_message(
 ) -> str:
     is_buy = btc_event["direction"] == "BUY"
     marker = "🟢" if is_buy else "🔴"
-    box_color = "آبی / صعودی" if is_buy else "قرمز / نزولی"
-    box_kind = (
-        "Internal Order Block"
-        if btc_event["kind"] == "internal"
-        else "Swing Order Block"
-    )
 
     lines = [
-        "📦 SCANNER 1 | SMC ORDER-BLOCK BREAKOUT",
+        "📦 SCANNER 1 | گزارش شکست SMC ارزها",
         "فقط کندل‌های بسته‌شده یک‌ساعته",
-        "محرک گزارش: شکست معتبر BTC روی آخرین کندل بسته‌شده",
+        f"جهت مجاز بازار بر اساس BTC: {marker} {btc_event['direction']}",
         "",
-        f"{marker} {btc_event['direction']} | {btc_event['symbol']} (BTC)",
-        f"نوع باکس: {box_kind} | رنگ: {box_color}",
-        f"محدوده باکس: {btc_event['low']:.10g} تا {btc_event['high']:.10g}",
-        f"قیمت بسته‌شدن کندل شکست: {btc_event['close']:.10g}",
-        f"زمان تشکیل باکس: {_format_utc(btc_event['creation_time'])}",
-        f"زمان کندل شکست: {_format_utc(btc_event['candle_time'])}",
-        f"ریت تکنیکال: {_format_smc_rating_circles((ratings_by_symbol or {}).get(btc_event['symbol']))}",
-        "",
-        f"📋 ارزهای دارای شکست SMC هم‌جهت با BTC در سه کندل بسته‌شده اخیر ({len(altcoin_events)} نماد)",
+        f"📋 ارزهای دارای شکست SMC هم‌جهت در سه کندل بسته‌شده اخیر ({len(altcoin_events)} نماد)",
         (
             "مرتب‌سازی: بیشترین رشد روزانه به کمترین"
             if is_buy
@@ -946,7 +932,7 @@ def _build_alert_message(
     lines.extend([
         "",
         "فهرست شامل تمام نمادهای واجد شرایط است؛ تعداد محدودیتی ندارد.",
-        "فقط BTC مجوز ارسال گزارش و شروع کول‌داون ۶۰ دقیقه‌ای را دارد.",
+        "گزارش شکست، مشخصات و نمودار BTC ارسال نمی‌شود.",
     ])
     return "\n".join(lines).strip()
 
@@ -1099,12 +1085,12 @@ def _run_btc_smc_breakout_engine(
     state_lock,
 ) -> bool:
     """
-    BTC is the sole SMC alert trigger and must break on the latest closed 1h
-    candle. Once triggered, every other tradeable perpetual is checked for a
-    first post-creation breakout in any of its latest three closed 1h candles.
-    Only events matching BTC direction enter the unbounded daily-change-sorted
-    list. BTC plus the first five listed altcoins receive charts.
-    The 60-minute cooldown belongs to BTC only.
+    BTC is checked internally for direction authorization, but its breakout
+    is never reported. Once triggered, every other tradeable perpetual is
+    checked for a first post-creation breakout in any of its latest three
+    closed 1h candles. Only same-direction altcoins enter the sorted report.
+    The first five listed altcoins receive charts. BTC retains a 60-minute
+    internal cooldown.
     """
     now_ms = int(time.time() * 1000)
     smc_state = state.setdefault("smc", {})
@@ -1152,7 +1138,7 @@ def _run_btc_smc_breakout_engine(
         len(altcoin_symbols),
     )
 
-    events = [btc_event]
+    events = []
     failures = 0
 
     if altcoin_symbols:
@@ -1176,7 +1162,7 @@ def _run_btc_smc_breakout_engine(
                     event = future.result()
                     if event:
                         # Only same-direction breakouts in the latest three
-                        # closed candles enrich the BTC-authorized report.
+                        # closed candles are eligible for the altcoin report.
                         events.append(event)
                 except Exception as exc:
                     failures += 1
@@ -1186,13 +1172,13 @@ def _run_btc_smc_breakout_engine(
                         exc,
                     )
 
-    altcoin_events = events[1:]
-    _attach_market_changes(events)
+    altcoin_events = events
+    _attach_market_changes(altcoin_events)
 
     _sort_breakout_events(altcoin_events, btc_event["direction"])
 
     LOG.info(
-        "SMC post-BTC scan completed: BTC trigger confirmed; "
+        "SMC post-BTC scan completed: BTC direction confirmed; "
         "%d/%d altcoins checked; %d errors; %d same-direction breakouts "
         "within the latest three closed candles",
         len(altcoin_symbols) - failures,
@@ -1201,9 +1187,9 @@ def _run_btc_smc_breakout_engine(
         len(altcoin_events),
     )
 
-    # BTC always receives a chart. Only the first five altcoins in the
-    # daily-change-sorted list receive charts; the text list is unbounded.
-    chart_events = [btc_event, *altcoin_events[:5]]
+    # BTC is only an internal direction filter; never create or send its chart.
+    # Only the first five qualifying altcoins receive charts.
+    chart_events = altcoin_events[:5]
     for event in chart_events:
         chart_candles = event.pop("_chart_candles", [])
         chart_boxes = event.pop("_chart_boxes", [])
@@ -1230,7 +1216,7 @@ def _run_btc_smc_breakout_engine(
 
     # Keep Technical Ratings beside each matching symbol in the one SMC report.
     # Ratings are informational only and never gate or change breakout selection.
-    ratings_symbols = [btc_event["symbol"], *[event["symbol"] for event in altcoin_events]]
+    ratings_symbols = [event["symbol"] for event in altcoin_events]
     ratings_by_symbol = {}
     try:
         ratings_by_symbol = _build_smc_technical_ratings(ratings_symbols)
@@ -1257,8 +1243,24 @@ def _run_btc_smc_breakout_engine(
     ]
 
     try:
-        # The BTC event alone guarantees this report is sent, even when no
-        # altcoin has a simultaneous breakout or an altcoin scan fails.
+        # A BTC breakout alone must never generate a Telegram report.
+        # If no altcoin qualifies, consume the BTC event and stop silently.
+        if not altcoin_events:
+            delivered_at = int(time.time() * 1000)
+            with state_lock:
+                smc_state = state.setdefault("smc", {})
+                cooldowns = smc_state.setdefault("cooldown_until", {})
+                last_alerted = smc_state.setdefault("last_alerted_event", {})
+                cooldowns[BTC_SYMBOL] = delivered_at + SMC_ALERT_COOLDOWN_MS
+                last_alerted[BTC_SYMBOL] = btc_event["event_id"]
+                smc_state["last_reported_direction"] = btc_event["direction"]
+                save_state(state)
+            LOG.info(
+                "BTC 1h breakout suppressed; no same-direction altcoin breakout "
+                "to report. No Telegram message or BTC chart sent."
+            )
+            return False
+
         send_message(message)
         if image_items:
             send_ordered_images(image_items)
@@ -1274,7 +1276,8 @@ def _run_btc_smc_breakout_engine(
                         path,
                     )
 
-    # Only BTC owns the SMC trigger state and 60-minute cooldown.
+    # BTC owns only the internal trigger state and 60-minute cooldown; its
+    # breakout details and chart are never included in Telegram output.
     delivered_at = int(time.time() * 1000)
     with state_lock:
         smc_state = state.setdefault("smc", {})
