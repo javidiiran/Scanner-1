@@ -1077,6 +1077,22 @@ def _attach_market_changes(events: list[dict]) -> None:
             futures[future]["change1h"] = future.result()
 
 
+def _sort_breakout_events(events: list[dict], direction: str) -> None:
+    """Sort BUY by strongest daily gain and SELL by deepest daily loss."""
+    is_sell = str(direction).upper() == "SELL"
+    events.sort(
+        key=lambda item: (
+            item.get("change24h") is None,
+            (
+                item.get("change24h", 0.0)
+                if is_sell
+                else -item.get("change24h", 0.0)
+            ) if item.get("change24h") is not None else 0.0,
+            item["symbol"],
+        )
+    )
+
+
 def _run_btc_smc_breakout_engine(
     state: dict,
     save_state: Callable[[dict], None],
@@ -1173,20 +1189,7 @@ def _run_btc_smc_breakout_engine(
     altcoin_events = events[1:]
     _attach_market_changes(events)
 
-    # Rank by the direction of the BTC-authorized breakout:
-    # BUY: strongest daily gain first; SELL: deepest daily loss first.
-    # Missing daily changes remain last in either direction.
-    altcoin_events.sort(
-        key=lambda item: (
-            item.get("change24h") is None,
-            (
-                item.get("change24h", 0.0)
-                if btc_event["direction"] == "SELL"
-                else -(item.get("change24h", 0.0))
-            ) if item.get("change24h") is not None else 0.0,
-            item["symbol"],
-        )
-    )
+    _sort_breakout_events(altcoin_events, btc_event["direction"])
 
     LOG.info(
         "SMC post-BTC scan completed: BTC trigger confirmed; "
