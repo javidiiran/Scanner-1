@@ -360,3 +360,68 @@ def test_alert_message_identifies_its_own_smc_timeframe():
     assert f"موتور مستقل SMC: {smc.TF}" in message
     assert f"فقط کندل‌های بسته‌شده {smc.TF}" in message
     assert f"آخرین کندل بسته‌شده {smc.TF}" in message
+
+
+def test_breakout_ranking_follows_direction_and_puts_missing_changes_last():
+    from services.smc_breakout import _sort_breakout_events
+
+    buy_events = [
+        {"symbol": "PF_A", "change24h": -3.0},
+        {"symbol": "PF_B", "change24h": 8.0},
+        {"symbol": "PF_C", "change24h": 2.0},
+        {"symbol": "PF_D", "change24h": None},
+    ]
+    _sort_breakout_events(buy_events, "BUY")
+    assert [item["symbol"] for item in buy_events] == [
+        "PF_B", "PF_C", "PF_A", "PF_D"
+    ]
+
+    sell_events = [
+        {"symbol": "PF_A", "change24h": -3.0},
+        {"symbol": "PF_B", "change24h": 8.0},
+        {"symbol": "PF_C", "change24h": -12.0},
+        {"symbol": "PF_D", "change24h": None},
+    ]
+    _sort_breakout_events(sell_events, "SELL")
+    assert [item["symbol"] for item in sell_events] == [
+        "PF_C", "PF_A", "PF_B", "PF_D"
+    ]
+
+
+def test_six_timeframe_rating_circles_are_inline_with_each_symbol():
+    from services.smc_breakout import (
+        _build_alert_message,
+        _format_smc_rating_circles,
+        RATINGS_TIMEFRAMES,
+    )
+
+    ratings = {
+        timeframe: {"all_rating": rating}
+        for timeframe, rating in zip(
+            RATINGS_TIMEFRAMES,
+            ("STRONG_BUY", "BUY", "NEUTRAL", "SELL", "STRONG_SELL", "UNAVAILABLE"),
+        )
+    }
+    assert _format_smc_rating_circles(ratings) == (
+        "5m:🟢  15m:🟢  30m:⚪  1h:🔴  4h:🔴  1d:⚫"
+    )
+
+    btc = {
+        "direction": "SELL", "symbol": "PF_XBTUSD", "kind": "swing",
+        "low": 99.0, "high": 100.0, "close": 98.0,
+        "creation_time": 0, "candle_time": 3_600_000,
+    }
+    alt = {
+        "direction": "SELL", "symbol": "PF_ETHUSD",
+        "change24h": -7.0, "change1h": -1.0,
+        "candle_time": 7_200_000,
+    }
+    message = _build_alert_message(
+        btc, [alt],
+        ratings_by_symbol={"PF_XBTUSD": ratings, "PF_ETHUSD": ratings},
+    )
+    assert "مرتب‌سازی: بیشترین نزول روزانه به کمترین" in message
+    assert message.count("ریت تکنیکال:") == 2
+    assert "📊 وضعیت اطلاعاتی تکنیکال ریت" not in message
+    eth_line = message.index("1. 🔴 PF_ETHUSD")
+    assert message.index("ریت تکنیکال:", eth_line) > eth_line
