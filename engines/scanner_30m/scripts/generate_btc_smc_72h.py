@@ -221,9 +221,9 @@ def make_chart(candles, boxes, report_events, mode, output_dir):
                 b["high"] - b["low"],
                 facecolor=color,
                 edgecolor=color,
-                linewidth=1.15 if b["kind"] == "swing" else 0.9,
+                linewidth=2.2 if b["kind"] == "swing" else 1.7,
                 linestyle=linestyle,
-                alpha=0.13 if b["kind"] == "swing" else 0.09,
+                alpha=0.34 if b["kind"] == "swing" else 0.25,
                 zorder=1,
             ))
             if 0 <= x0 < VISIBLE_CANDLES:
@@ -232,7 +232,7 @@ def make_chart(candles, boxes, report_events, mode, output_dir):
                 ax.text(
                     x0 + 0.1, b["high"],
                     f"{kind_label} {side}",
-                    fontsize=5.8, color=color, alpha=0.95,
+                    fontsize=7.4, color=color, alpha=1.0, fontweight="bold",
                     va="bottom", zorder=5,
                 )
 
@@ -259,8 +259,8 @@ def make_chart(candles, boxes, report_events, mode, output_dir):
             ax.scatter(
                 [idx], [candle.close],
                 marker="^" if buy else "v",
-                s=62, color=color, edgecolors="black",
-                linewidths=0.35, zorder=8,
+                s=115, color=color, edgecolors="black",
+                linewidths=1.1, zorder=8,
             )
 
         # Gold stars identify BTC events that would have passed the engine's
@@ -270,15 +270,15 @@ def make_chart(candles, boxes, report_events, mode, output_dir):
             candle = candles[event["index"]]
             ax.scatter(
                 [idx], [candle.close],
-                marker="*", s=190, color="#f4b400",
-                edgecolors="black", linewidths=0.6, zorder=10,
+                marker="*", s=270, color="#f4b400",
+                edgecolors="black", linewidths=1.25, zorder=10,
             )
             ax.annotate(
                 f'BTC report {event["direction"]}',
                 (idx, candle.close),
                 xytext=(0, 15 if event["direction"] == "BUY" else -22),
                 textcoords="offset points",
-                ha="center", fontsize=7, fontweight="bold",
+                ha="center", fontsize=8.5, fontweight="bold",
                 color="#9a6700",
                 arrowprops={"arrowstyle": "-", "color": "#9a6700", "lw": 0.6},
                 zorder=11,
@@ -307,13 +307,13 @@ def make_chart(candles, boxes, report_events, mode, output_dir):
         ax.margins(x=0.01)
 
         legend = [
-            Line2D([0], [0], color="#1687ff", lw=2, linestyle="-", label="Bullish OB / BUY"),
-            Line2D([0], [0], color="#e53935", lw=2, linestyle="-", label="Bearish OB / SELL"),
+            Line2D([0], [0], color="#1687ff", lw=3, linestyle="-", label="Bullish OB / BUY"),
+            Line2D([0], [0], color="#e53935", lw=3, linestyle="-", label="Bearish OB / SELL"),
             Line2D([0], [0], color="#444444", lw=1.5, linestyle="--", label="Internal box"),
             Line2D([0], [0], marker="^", color="w", markerfacecolor="#1687ff",
-                   markeredgecolor="black", markersize=8, label="BUY breakout"),
+                   markeredgecolor="black", markersize=10, label="BUY breakout"),
             Line2D([0], [0], marker="v", color="w", markerfacecolor="#e53935",
-                   markeredgecolor="black", markersize=8, label="SELL breakout"),
+                   markeredgecolor="black", markersize=10, label="SELL breakout"),
             Line2D([0], [0], marker="*", color="w", markerfacecolor="#f4b400",
                    markeredgecolor="black", markersize=13, label="BTC report trigger (cooldown passed)"),
         ]
