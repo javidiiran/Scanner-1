@@ -1,0 +1,39 @@
+name: Temporary BTC 30m SMC 72h chart export
+
+on:
+  push:
+    branches:
+      - report/btc-smc-72h
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Replay Scanner 1 original SMC and render 144 candles
+        working-directory: engines/scanner_30m
+        env:
+          PYTHONPATH: .
+        run: python scripts/generate_btc_smc_72h.py
+      - name: Upload three PDFs and PNG previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-smc-30m-72h-charts
+          path: engines/scanner_30m/output/
+          if-no-files-found: error
+          retention-days: 7
