@@ -2,11 +2,11 @@
   "version": 1,
   "smc": {
     "cooldown_until": {
-      "PF_XBTUSD": 1798659125652
+      "PF_XBTUSD": 1798675225195
     },
     "last_alerted_event": {
-      "PF_XBTUSD": "internal:-1:1798642800000:1798651800000:1798653600000"
+      "PF_XBTUSD": "internal:1:1798653600000:1798668000000:1798669800000"
     },
-    "last_reported_direction": "SELL"
+    "last_reported_direction": "BUY"
   }
 }
